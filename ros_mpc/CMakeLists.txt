@@ -63,6 +63,7 @@ if(BUILD_TESTING)
   set(_pytest_tests
     tests/test_mpc_controller.py
     tests/test_mpc_worker.py
+    tests/test_mpc_camera.py
   )
   foreach(_test_path ${_pytest_tests})
     get_filename_component(_test_name ${_test_path} NAME_WE)

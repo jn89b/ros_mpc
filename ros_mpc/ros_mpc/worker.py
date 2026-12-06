@@ -16,11 +16,16 @@ def _controller_factory(config):
     return DirectionalController(DirectionalConfig(**config))
 
 
-def _serve(connection, config, factory):
+def _serve(connection, config, factory, trace_path=""):
     # The owning node closes/terminates this process. Avoid a second Ctrl-C
     # interrupting IPC or native solver cleanup during ROS launch shutdown.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    trace = None
     try:
+        if trace_path:
+            import json
+            trace = open(trace_path, 'a', buffering=1)
+            trace.write(json.dumps({'kind':'configuration','config':config})+'\n')
         start = monotonic()
         controller = factory(config)
         connection.send({"kind": "ready", "initialization_s": monotonic() - start})
@@ -35,19 +40,20 @@ def _serve(connection, config, factory):
                 response = {**result, "error": None}
             except Exception as exc:
                 response = {"error": str(exc), "solver_status": type(exc).__name__}
-            connection.send(
-                {
-                    **response,
-                    "kind": "result",
-                    "request": request,
-                    "completed_s": monotonic(),
-                }
-            )
+            message = {**response, "kind": "result", "request": request,
+                       "completed_s": monotonic()}
+            connection.send(message)
+            if trace is not None:
+                # Optional experiment recording happens after handoff, outside
+                # ROS callbacks. IO can still affect subsequent request latency.
+                trace.write(json.dumps(message, default=lambda value: value.tolist())+'\n')
     except (EOFError, BrokenPipeError):
         pass
     except Exception as exc:
         connection.send({"kind": "fatal", "error": str(exc)})
     finally:
+        if trace is not None:
+            trace.close()
         connection.close()
 
 
@@ -55,6 +61,7 @@ def _serve(connection, config, factory):
 class WorkerSettings:
     solve_rate_hz: float = 30.0
     deadline_s: float = 0.05
+    trace_path: str = ""
 
     def __post_init__(self):
         from math import isfinite
@@ -73,7 +80,7 @@ class SolverWorker:
         context = mp.get_context("spawn")
         self._connection, child = context.Pipe()
         self._process = context.Process(
-            target=_serve, args=(child, config, factory), daemon=True
+            target=_serve, args=(child, config, factory, settings.trace_path), daemon=True
         )
         self._process.start()
         child.close()

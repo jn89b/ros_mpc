@@ -30,12 +30,20 @@ class DirectionalConfig:
     max_pitch_rad: float = pi / 12
     max_pitch_control_rad: float = pi / 18
     solver_budget_s: float = 0.04
+    camera: dict | None = None
+    target_exclusion: dict | None = None
 
     def __post_init__(self):
         if type(self.horizon) is not int or self.horizon < 2:
             raise ValueError("MPC horizon must be an integer >= 2")
-        if not all(isfinite(v) for v in vars(self).values()):
+        if not all(isfinite(v) for k, v in vars(self).items() if k not in ("camera", "target_exclusion")):
             raise ValueError("MPC settings must be finite")
+        if self.target_exclusion is not None:
+            from .camera import TargetExclusionConfig
+            TargetExclusionConfig(**self.target_exclusion)
+        if self.camera is not None:
+            from .camera import CameraConfig
+            CameraConfig(**self.camera)
         if (
             min(
                 self.dt_s,
@@ -61,10 +69,44 @@ class DirectionalConfig:
 
 
 class DirectionalProblem(OptimalControlProblem):
+    def __init__(self, mpc_params, casadi_model, target_exclusion=None):
+        super().__init__(mpc_params, casadi_model)
+        self.equality_count = self.g.numel()
+        if target_exclusion is not None:
+            target = self.P[7:10] + ca.DM(target_exclusion.offset)
+            # A speed-bound padding at every knot protects the inter-knot
+            # model trajectory: any point is within vmax*dt/2 of a knot.
+            radius = target_exclusion.exclusion_radius_m + casadi_model.state_limits['v']['max']*self.dt/2
+            for k in range(self.N+1):
+                self.g = ca.vertcat(self.g, ca.sumsqr(self.X[:3,k]-target)-radius**2)
+
+    def constraint_bounds(self):
+        lower = np.zeros(self.g.numel())
+        upper = np.zeros(self.g.numel())
+        upper[self.equality_count:] = np.inf
+        return lower, upper
+
     # Reuse the existing expressions verbatim, including the known accumulation
     # defect. Only solver orchestration comes from OptiTraj, not the legacy fork.
     compute_dynamics_cost = LegacyProblem.compute_dynamics_cost
     compute_total_cost = LegacyProblem.compute_total_cost
+
+
+class CameraProblem(DirectionalProblem):
+    def __init__(self, mpc_params, casadi_model, camera, target_exclusion=None):
+        self.camera = camera
+        super().__init__(mpc_params, casadi_model, target_exclusion)
+
+    def compute_total_cost(self):
+        from .camera import geometry
+        # Keep the baseline recurrence/relative stage weights, but normalize its
+        # scale before adding a camera term in the NEW experimental objective.
+        cost = self.compute_dynamics_cost() / (2**self.N - 1)
+        target = self.P[7:10] + self.camera.offset
+        for k in range(1, self.N + 1):
+            _, reward, _ = geometry(self.X[:, k], target, self.camera)
+            cost += self.camera.weight * (1 - reward) / self.N
+        return cost
 
 
 def build_model(config: DirectionalConfig) -> PlaneKinematicModel:
@@ -111,7 +153,16 @@ class DirectionalController:
     def __init__(self, config=DirectionalConfig()):
         self.config = config
         self.model = build_model(config)
-        self.problem = DirectionalProblem(
+        problem_class = DirectionalProblem
+        extra = {}
+        if config.target_exclusion is not None:
+            from .camera import TargetExclusionConfig
+            extra['target_exclusion'] = TargetExclusionConfig(**config.target_exclusion)
+        if config.camera is not None:
+            from .camera import CameraConfig
+            problem_class = CameraProblem
+            extra["camera"] = CameraConfig(**config.camera)
+        self.problem = problem_class(
             MPCParams(
                 Q=np.diag([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
                 R=np.diag([0.25, 0.25, 0.25, 1.0]),
@@ -119,6 +170,7 @@ class DirectionalController:
                 dt=config.dt_s,
             ),
             self.model,
+            **extra,
         )
         self.problem.init_optimization(
             {
@@ -161,10 +213,12 @@ class DirectionalController:
         upper = np.asarray(
             self.problem.pack_variables_fn(**self.problem.ubx)["flat"]
         ).ravel()
+        constraint_lower, constraint_upper = self.problem.constraint_bounds()
         if (
             not np.isfinite(flat).all()
             or not np.isfinite(residual).all()
-            or np.max(np.abs(residual)) > 1e-4
+            or np.any(residual < constraint_lower - 1e-4)
+            or np.any(residual > constraint_upper + 1e-4)
             or np.any(flat < lower - 1e-6)
             or np.any(flat > upper + 1e-6)
         ):
@@ -175,4 +229,5 @@ class DirectionalController:
             "solver_status": stats["return_status"],
             "solve_latency_s": monotonic() - start,
             "iterations": int(stats.get("iter_count", 0)),
+            "objective_value": float(raw["f"]),
         }

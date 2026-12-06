@@ -14,7 +14,7 @@ tests are registered with CMake/colcon. At the workspace root,
 `scripts/check_mpc.sh --build --benchmark` runs the Docker/ROS validation harness.
 
 This adapter preserves the legacy objective, including its known repeated-cost
-accumulation defect. It does not implement the proposed camera visibility reward.
+accumulation defect. An optional experimental camera objective adds a smooth rectangular-frustum visibility reward. Optional target exclusion bounds and solver JSONL recording support the separate Tiguar study; these are disabled in the baseline profile.
 The existing standalone scripts retain their legacy ROS interfaces and external
 dependencies; they are not launched alongside the autonomy stack. Review the root
 `docs/mpc-integration.md` for timing results and compatibility limits.

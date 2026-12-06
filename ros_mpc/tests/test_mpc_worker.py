@@ -1,4 +1,7 @@
 import time
+import json
+import tempfile
+from pathlib import Path
 import unittest
 from ros_mpc.worker import SolverWorker, WorkerSettings
 
@@ -80,6 +83,22 @@ class WorkerTests(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 2)
         self.assertFalse(hung._process.is_alive())
         hung.close()
+
+    def test_trace_records_inputs_and_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory)/"solver.jsonl"
+            worker = SolverWorker({"fail": True}, WorkerSettings(trace_path=str(trace)), factory=FakeController)
+            try:
+                self.wait(worker, lambda: worker.ready)
+                worker.submit((1,)*7, (2,)*7, (3,)*4, ("route", 0))
+                self.wait(worker, lambda: not worker.busy)
+            finally:
+                worker.close()
+            rows = [json.loads(line) for line in trace.read_text().splitlines()]
+            self.assertEqual(rows[0]['config'], {"fail":True})
+            self.assertEqual(rows[1]['request']['state'], [1]*7)
+            self.assertIn('injected solver failure', rows[1]['error'])
+            self.assertGreaterEqual(rows[1]['completed_s'], rows[1]['request']['submitted_s'])
 
     def test_invalid_timing_rejected(self):
         for args in (
