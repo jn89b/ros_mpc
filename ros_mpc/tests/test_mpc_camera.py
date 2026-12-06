@@ -58,6 +58,27 @@ class CameraTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             controller.solve([0,99,60,0,0,np.pi/2,23], [0,100,60,0,0,0,23], [0,0,0,23])
 
+    def test_pole_lateral_constraint_ignores_vertical_separation(self):
+        exclusion = TargetExclusionConfig(geometry="vertical_cylinder",
+            target_offset_north_m=0., target_offset_up_m=0.)
+        controller = DirectionalController(DirectionalConfig(solver_budget_s=1.,
+            target_exclusion=asdict(exclusion)))
+        result = controller.solve([30,0,60,0,0,np.pi/2,23],
+            [30,100,60,0,0,0,23], [0,0,0,23])
+        states = result['solution']['states']
+        distance = np.hypot(states['x']-30, states['y']-100)
+        self.assertGreaterEqual(float(distance.min()), 11.5-1e-4)
+        # A large vertical gap must not make a point inside the pole acceptable.
+        with self.assertRaises(ValueError):
+            controller.solve([30,99,100,0,0,np.pi/2,23],
+                [30,100,60,0,0,0,23], [0,0,0,23])
+        evaluator = CameraEvaluator(CameraConfig())
+        metrics = evaluator.evaluate([0,0,100,0,0,0,23], [0,0,60],
+                                     exclusion_geometry="vertical_cylinder")
+        self.assertEqual(metrics['surface_clearance_m'], -5.)
+        with self.assertRaises(ValueError):
+            TargetExclusionConfig(geometry="unknown")
+
     def test_real_camera_solve(self):
         controller = DirectionalController(DirectionalConfig(
             solver_budget_s=1.0, camera=asdict(CameraConfig())))

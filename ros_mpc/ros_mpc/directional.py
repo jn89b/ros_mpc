@@ -77,8 +77,9 @@ class DirectionalProblem(OptimalControlProblem):
             # A speed-bound padding at every knot protects the inter-knot
             # model trajectory: any point is within vmax*dt/2 of a knot.
             radius = target_exclusion.exclusion_radius_m + casadi_model.state_limits['v']['max']*self.dt/2
+            dimensions = 2 if target_exclusion.geometry == "vertical_cylinder" else 3
             for k in range(self.N+1):
-                self.g = ca.vertcat(self.g, ca.sumsqr(self.X[:3,k]-target)-radius**2)
+                self.g = ca.vertcat(self.g, ca.sumsqr(self.X[:dimensions,k]-target[:dimensions])-radius**2)
 
     def constraint_bounds(self):
         lower = np.zeros(self.g.numel())

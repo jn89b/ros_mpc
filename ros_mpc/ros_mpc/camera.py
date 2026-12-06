@@ -73,7 +73,10 @@ class CameraEvaluator:
         x, target = ca.MX.sym("x", 7), ca.MX.sym("target", 3)
         self.function = ca.Function("camera", [x, target], list(geometry(x, target, config)))
 
-    def evaluate(self, state, target, target_radius_m=2.0, aircraft_radius_m=3.0):
+    def evaluate(self, state, target, target_radius_m=2.0, aircraft_radius_m=3.0,
+                 exclusion_geometry="sphere"):
+        if exclusion_geometry not in ("sphere", "vertical_cylinder"):
+            raise ValueError("unsupported target exclusion geometry")
         if not np.isfinite(state).all() or not np.isfinite(target).all():
             raise ValueError("camera evaluation requires finite inputs")
         margins, reward, distance = self.function(state, target)
@@ -86,11 +89,15 @@ class CameraEvaluator:
         plane_distances[1:3] *= np.cos(radians(self.config.horizontal_fov_deg)/2)
         plane_distances[3:5] *= np.cos(radians(self.config.vertical_fov_deg)/2)
         center_distance = float(np.linalg.norm(np.asarray(target)-np.asarray(state[:3])))
+        lateral_distance = float(np.linalg.norm(np.asarray(target[:2])-np.asarray(state[:2])))
+        clearance_distance = lateral_distance if exclusion_geometry == "vertical_cylinder" else center_distance
         return {"in_view": bool(margins.min() >= 0),
                 "full_target_in_view": bool(plane_distances.min() >= target_radius_m),
                 "smooth_visibility": float(reward), "range_m": r,
                 "center_distance_m": center_distance,
-                "surface_clearance_m": center_distance-target_radius_m-aircraft_radius_m,
+                "surface_clearance_m": clearance_distance-target_radius_m-aircraft_radius_m,
+                "lateral_center_distance_m": lateral_distance,
+                "lateral_surface_clearance_m": lateral_distance-target_radius_m-aircraft_radius_m,
                 "boresight_error_deg": float(np.degrees(np.arctan2(np.hypot(horizontal,vertical),depth))),
                 "horizontal_error_deg": float(np.degrees(np.arctan2(horizontal,depth))),
                 "vertical_error_deg": float(np.degrees(np.arctan2(vertical,depth))),
@@ -99,7 +106,8 @@ class CameraEvaluator:
 
 @dataclass(frozen=True)
 class TargetExclusionConfig:
-    """Provisional spherical envelope; not a surveyed physical airframe hull."""
+    """Provisional airframe radius; cylinder excludes lateral overlap at any height."""
+    geometry: str = "sphere"
     target_radius_m: float = 2.0
     aircraft_radius_m: float = 3.0
     clearance_margin_m: float = 5.0
@@ -108,7 +116,9 @@ class TargetExclusionConfig:
     target_offset_up_m: float = -60.0
 
     def __post_init__(self):
-        if not all(isfinite(v) for v in vars(self).values()):
+        if self.geometry not in ("sphere", "vertical_cylinder"):
+            raise ValueError("target exclusion geometry must be sphere or vertical_cylinder")
+        if not all(isfinite(v) for k, v in vars(self).items() if k != "geometry"):
             raise ValueError("target exclusion settings must be finite")
         if min(self.target_radius_m, self.aircraft_radius_m) <= 0 or self.clearance_margin_m < 0:
             raise ValueError("target and aircraft radii must be positive; margin nonnegative")

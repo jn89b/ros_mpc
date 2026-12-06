@@ -24,3 +24,9 @@ dependencies; they are not launched alongside the autonomy stack. Review the roo
     - drone_ros
     - drone_interfaces
 
+
+The optical sensor is called **payload** in new study reports and plots. Existing
+`camera` API names remain for compatibility. `TargetExclusionConfig.geometry`
+accepts `sphere` (unchanged default) or `vertical_cylinder`. The cylinder uses
+horizontal separation at every predicted knot, regardless of height, with the
+same speed-bound padding. The aircraft radius remains a provisional envelope.
