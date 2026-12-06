@@ -32,11 +32,22 @@ class DirectionalConfig:
     solver_budget_s: float = 0.04
     camera: dict | None = None
     target_exclusion: dict | None = None
+    objective_mode: str = "legacy"
+    objective_weights: dict | None = None
 
     def __post_init__(self):
         if type(self.horizon) is not int or self.horizon < 2:
             raise ValueError("MPC horizon must be an integer >= 2")
-        if not all(isfinite(v) for k, v in vars(self).items() if k not in ("camera", "target_exclusion")):
+        if self.objective_mode not in ("legacy", "tracking", "range_boresight"):
+            raise ValueError("objective_mode must be legacy, tracking or range_boresight")
+        from .payload_objective import PayloadCostConfig
+        weights = PayloadCostConfig(**(self.objective_weights or {}))
+        if self.objective_mode == "range_boresight":
+            if self.camera is None:
+                raise ValueError("range_boresight requires payload geometry")
+            if weights.range_weight + weights.boresight_weight <= 0:
+                raise ValueError("range_boresight requires a positive range or boresight weight")
+        if not all(isfinite(v) for k, v in vars(self).items() if k not in ("camera", "target_exclusion", "objective_mode", "objective_weights")):
             raise ValueError("MPC settings must be finite")
         if self.target_exclusion is not None:
             from .camera import TargetExclusionConfig
@@ -119,6 +130,18 @@ class CameraProblem(DirectionalProblem):
         return cost
 
 
+class AdditiveProblem(DirectionalProblem):
+    """Corrected tracking cost, optionally with direct payload range/alignment."""
+    def __init__(self, mpc_params, casadi_model, config, camera=None, target_exclusion=None):
+        self.config = config
+        self.camera = camera
+        super().__init__(mpc_params, casadi_model, target_exclusion)
+
+    def compute_total_cost(self):
+        from .payload_objective import objective_components
+        return sum(objective_components(self.X, self.U, self.P, self.config, self.camera).values())
+
+
 def build_model(config: DirectionalConfig) -> PlaneKinematicModel:
     model = PlaneKinematicModel()
     model.set_control_limits(
@@ -172,6 +195,11 @@ class DirectionalController:
             from .camera import CameraConfig
             problem_class = CameraProblem
             extra["camera"] = CameraConfig(**config.camera)
+        if config.objective_mode != "legacy":
+            problem_class = AdditiveProblem
+            extra['config'] = config
+            if config.objective_mode == "tracking":
+                extra.pop('camera', None)
         self.problem = problem_class(
             MPCParams(
                 Q=np.diag([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]),

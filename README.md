@@ -38,3 +38,14 @@ radius, clearance margin and unchanged inter-knot padding. This permits flight
 over the top with sufficient vertical clearance; it does not require lateral
 separation above the cap. The legacy objective and other geometry modes remain
 unchanged. See the root `docs/mpc-close-pole-study.md` for tests and flight limits.
+
+## Opt-in additive objective
+
+`DirectionalConfig.objective_mode` accepts `legacy` (unchanged default),
+`tracking` (corrected additive normalized waypoint/trim-control/slew cost), or
+`range_boresight` (tracking plus direct payload range, 1-cos(boresight), and soft
+range-bound penalties). The last mode requires `camera` geometry. Startup weights
+are validated by `PayloadCostConfig`, supplied as `objective_weights`. Pole
+clearance remains a hard constraint. FOV is measured separately; range time does
+not imply FOV containment. The legacy unused yaw control remains regularized.
+See `docs/payload-objective-audit.md` for the change audit.

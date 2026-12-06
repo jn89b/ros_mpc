@@ -113,6 +113,7 @@ class CameraEvaluator:
             cap_gap = max(state[2]-target[2], target[2]-target_height_m-state[2], 0.)
             surface_clearance = float(np.hypot(side_gap, cap_gap))-aircraft_radius_m
         return {"in_view": bool(margins.min() >= 0),
+                "in_range": bool(self.config.minimum_range_m <= r <= self.config.maximum_range_m),
                 "full_target_in_view": bool(plane_distances.min() >= target_radius_m),
                 "smooth_visibility": float(reward), "range_m": r,
                 "center_distance_m": center_distance,
