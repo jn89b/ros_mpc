@@ -49,3 +49,14 @@ are validated by `PayloadCostConfig`, supplied as `objective_weights`. Pole
 clearance remains a hard constraint. FOV is measured separately; range time does
 not imply FOV containment. The legacy unused yaw control remains regularized.
 See `docs/payload-objective-audit.md` for the change audit.
+
+## Primal warm start
+
+`DirectionalController` now starts from an RK4 prediction of bounded controls.
+After a valid solve it reuses controls shifted by elapsed time and predicts
+states again from the current measurement. `DirectionalConfig(warm_start=False)`
+keeps the old constant seed for offline comparisons. The seed is not a command
+and must not bypass result validation. Failures, changed targets, expired
+horizons and worker route/input resets discard it. The worker permits reuse only
+when its previous result was accepted and is still fresh at submission. No dual
+multipliers are reused. See root `docs/mpc-warm-start.md` for measured limits.

@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 import numpy as np
 import casadi as ca
 from optitraj.mpc.optimization import OptimalControlProblem
@@ -14,6 +15,85 @@ from ros_mpc.PlaneOptControl import PlaneOptControl
 
 
 class ControllerTests(unittest.TestCase):
+    def test_time_shifted_seed_uses_new_state_and_preserves_dynamics(self):
+        controller = DirectionalController(DirectionalConfig(solver_budget_s=1.))
+        state = np.array([0., 0., 100., 0., 0., 0., 22.])
+        target = state.copy()
+        control = np.array([0., 0., 0., 22.])
+        cached = np.repeat(control[:, None], 15, axis=1)
+        cached[0] = np.linspace(0., .2, 15)
+        controller._warm_controls = cached.copy()
+        controller._warm_target = target.copy()
+        controller._warm_started_s = 10.
+        guess, mode = controller._initial_guess(state, target, control, 10.15)
+        self.assertEqual(mode, "shifted")
+        np.testing.assert_array_equal(guess[1][:, :-1], cached[:, 1:])
+        np.testing.assert_array_equal(guess[1][:, -1], cached[:, -1])
+        np.testing.assert_array_equal(guess[0][:, 0], state)
+        f = ca.Function("seed_constraints", [controller.problem.X, controller.problem.U,
+                        controller.problem.P], [controller.problem.g])
+        residual = np.asarray(f(*guess, np.r_[state, target])).ravel()
+        np.testing.assert_allclose(residual, 0., atol=1e-12)
+        # A 30-Hz request does not discard a whole 100-ms control knot.
+        guess, _ = controller._initial_guess(state, target, control, 10.03)
+        np.testing.assert_array_equal(guess[1], cached)
+        _, mode = controller._initial_guess(state, target, control, 12.)
+        self.assertEqual(mode, "rollout")
+
+    def test_seed_reset_on_target_change_bad_input_and_solver_failure(self):
+        controller = DirectionalController(DirectionalConfig(solver_budget_s=1.))
+        state = np.array([0., 0., 100., 0., 0., 0., 22.])
+        target = state.copy(); target[0] = 100.
+        control = np.array([0., 0., 0., 22.])
+        first = controller.solve(state, target, control)
+        self.assertEqual(first["initial_guess_mode"], "rollout")
+        second = controller.solve(state, target, control)
+        self.assertEqual(second["initial_guess_mode"], "shifted")
+        changed = target.copy(); changed[0] += 1.
+        _, mode = controller._initial_guess(state, changed, control, controller._warm_started_s+.01)
+        self.assertEqual(mode, "rollout")
+        self.assertIsNone(controller._warm_controls)
+        controller.solve(state, target, control)
+        with self.assertRaises(ValueError):
+            controller.solve([float("nan")]*7, target, control)
+        self.assertIsNone(controller._warm_controls)
+        controller.solve(state, target, control)
+        with patch.object(controller.problem, "solve", side_effect=RuntimeError("injected")):
+            with self.assertRaises(RuntimeError):
+                controller.solve(state, target, control)
+        self.assertIsNone(controller._warm_controls)
+        controller.reset()
+        self.assertIsNone(controller._warm_started_s)
+
+    def test_nonfinite_solver_result_clears_seed(self):
+        controller = DirectionalController(DirectionalConfig(solver_budget_s=1.))
+        state = np.array([0., 0., 100., 0., 0., 0., 22.])
+        target = state.copy(); target[0] = 100.
+        control = np.array([0., 0., 0., 22.])
+        controller.solve(state, target, control)
+        real_solve = controller.problem.solve
+        def nonfinite(*args, **kwargs):
+            raw = real_solve(*args, **kwargs)
+            raw['x'][0] = float('nan')
+            return raw
+        with patch.object(controller.problem, 'solve', side_effect=nonfinite):
+            with self.assertRaisesRegex(ValueError, 'invalid or infeasible'):
+                controller.solve(state, target, control)
+        self.assertIsNone(controller._warm_controls)
+
+    def test_disabled_seed_and_control_bounds(self):
+        controller = DirectionalController(DirectionalConfig(warm_start=False))
+        self.assertEqual(controller._initial_guess(None, None, None, 0.), (None, "disabled"))
+        controller = DirectionalController(DirectionalConfig())
+        state = np.array([0., 0., 100., 0., 0., 0., 22.])
+        guess, mode = controller._initial_guess(state, state, np.array([10., -10., 10., 100.]), 0.)
+        self.assertEqual(mode, "rollout")
+        for i, limits in enumerate(controller.model.control_limits.values()):
+            self.assertTrue(np.all(guess[1][i] >= limits["min"]))
+            self.assertTrue(np.all(guess[1][i] <= limits["max"]))
+        with self.assertRaises(ValueError):
+            DirectionalConfig(warm_start="yes")
+
     def test_objective_and_constraints_match_legacy(self):
         model = build_model(DirectionalConfig())
         params = MPCParams(

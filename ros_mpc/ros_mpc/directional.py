@@ -34,8 +34,11 @@ class DirectionalConfig:
     target_exclusion: dict | None = None
     objective_mode: str = "legacy"
     objective_weights: dict | None = None
+    warm_start: bool = True
 
     def __post_init__(self):
+        if type(self.warm_start) is not bool:
+            raise ValueError("warm_start must be boolean")
         if type(self.horizon) is not int or self.horizon < 2:
             raise ValueError("MPC horizon must be an integer >= 2")
         if self.objective_mode not in ("legacy", "tracking", "range_boresight"):
@@ -185,6 +188,7 @@ def select_reference(solution, elapsed_s: float, dt_s: float):
 class DirectionalController:
     def __init__(self, config=DirectionalConfig()):
         self.config = config
+        self.reset()
         self.model = build_model(config)
         problem_class = DirectionalProblem
         extra = {}
@@ -227,7 +231,43 @@ class DirectionalController:
             }
         )
 
+    def reset(self):
+        """Discard the seed after input loss, route changes or rejected solves."""
+        self._warm_controls = None
+        self._warm_target = None
+        self._warm_started_s = None
+
+    def _initial_guess(self, state, target, previous_control, now_s):
+        if not self.config.warm_start:
+            return None, "disabled"
+        age = (now_s - self._warm_started_s
+               if self._warm_started_s is not None else float("inf"))
+        reusable = (self._warm_controls is not None
+                    and np.array_equal(target, self._warm_target)
+                    and 0 <= age < self.config.horizon*self.config.dt_s)
+        if reusable:
+            # Shift by elapsed time, not one whole 100-ms knot per 30-Hz call.
+            indices = np.minimum(
+                np.floor(age/self.config.dt_s + np.arange(self.config.horizon)).astype(int),
+                self.config.horizon-1)
+            controls = self._warm_controls[:, indices].copy()
+            mode = "shifted"
+        else:
+            self.reset()
+            controls = np.repeat(previous_control[:, None], self.config.horizon, axis=1)
+            mode = "rollout"
+        for i, limits in enumerate(self.model.control_limits.values()):
+            controls[i] = np.clip(controls[i], limits["min"], limits["max"])
+        return self.problem.rollout_initial_guess(state, controls), mode
+
     def solve(self, state, target, previous_control):
+        try:
+            return self._solve(state, target, previous_control)
+        except Exception:
+            self.reset()
+            raise
+
+    def _solve(self, state, target, previous_control):
         arrays = [np.asarray(v, dtype=float) for v in (state, target, previous_control)]
         for value, size in zip(arrays, (7, 7, 4)):
             if value.shape != (size,) or not np.isfinite(value).all():
@@ -236,7 +276,8 @@ class DirectionalController:
             if not limits["min"] <= arrays[0][i] <= limits["max"]:
                 raise ValueError("measured state outside MPC model envelope")
         start = monotonic()
-        raw = self.problem.solve(*arrays)
+        guess, seed_mode = self._initial_guess(*arrays, start)
+        raw = self.problem.solve(*arrays, initial_guess=guess)
         stats = self.problem.solver.stats()
         if not stats.get("success") or stats["return_status"] not in (
             "Solve_Succeeded",
@@ -262,7 +303,13 @@ class DirectionalController:
         ):
             raise ValueError("solver returned an invalid or infeasible candidate")
         solution = self.problem.get_solution(raw)
+        if self.config.warm_start:
+            _, controls = self.problem.unpack_solution(raw)
+            self._warm_controls = np.asarray(controls).copy()
+            self._warm_target = arrays[1].copy()
+            self._warm_started_s = start
         return {
+            "initial_guess_mode": seed_mode,
             "solution": solution,
             "solver_status": stats["return_status"],
             "solve_latency_s": monotonic() - start,

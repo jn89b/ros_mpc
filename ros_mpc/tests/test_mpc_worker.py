@@ -9,13 +9,18 @@ from ros_mpc.worker import SolverWorker, WorkerSettings
 class FakeController:
     def __init__(self, config):
         self.config = config
+        self.reset_count = 0
+
+    def reset(self):
+        self.reset_count += 1
 
     def solve(self, state, target, control):
-        time.sleep(self.config.get("delay", 0))
+        time.sleep(self.config.get("delay", 0) if self.reset_count == 1 else 0)
         if self.config.get("fail"):
             raise ValueError("injected solver failure")
         return {
             "solution": {},
+            "reset_count": self.reset_count,
             "solver_status": "Solve_Succeeded",
             "solve_latency_s": 0.001,
         }
@@ -41,6 +46,23 @@ class WorkerTests(unittest.TestCase):
         self.wait(worker, lambda: worker.ready or worker.solver_status == "fatal")
         return worker
 
+    def test_child_seed_reset_on_generation_key_and_expired_result(self):
+        worker = self.worker()
+        def request(key, now=None):
+            self.assertTrue(worker.submit((0,)*7, (0,)*7, (0,)*4, key, now))
+            self.wait(worker, lambda: not worker.busy)
+            self.assertIsNotNone(worker.last_result)
+            return worker.last_result["reset_count"]
+        self.assertEqual(request(("route", 0)), 1)
+        # Use synthetic submission times only to bypass rate spacing; poll still
+        # uses the real clock and the already completed result remains fresh.
+        now = worker.last_submission_s + 1/30
+        self.assertEqual(request(("route", 0), now), 1)
+        self.assertEqual(request(("route", 1), now + 1/30), 2)
+        worker.reset()
+        self.assertEqual(request(("route", 1)), 3)
+        self.assertEqual(request(("route", 1), worker.last_submission_s+.06), 4)
+
     def test_one_inflight_success_and_reset(self):
         worker = self.worker({"delay": 0.01})
         self.assertTrue(worker.submit((0,) * 7, (0,) * 7, (0,) * 4, ("route", 0)))
@@ -57,6 +79,9 @@ class WorkerTests(unittest.TestCase):
         self.wait(worker, lambda: not worker.busy)
         self.assertIsNone(worker.last_result)
         self.assertEqual(worker.last_error, "superseded result")
+        self.assertTrue(worker.submit((0,)*7, (0,)*7, (0,)*4, ("new", 0)))
+        self.wait(worker, lambda: not worker.busy)
+        self.assertEqual(worker.last_result["reset_count"], 2)
 
     def test_timeout_counted_once(self):
         worker = self.worker({"delay": 0.09})
@@ -65,6 +90,9 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(worker.last_result)
         self.assertEqual(worker.deadline_misses, 1)
         self.assertEqual(worker.consecutive_failures, 1)
+        self.assertTrue(worker.submit((0,)*7, (0,)*7, (0,)*4, ("route", 0)))
+        self.wait(worker, lambda: not worker.busy)
+        self.assertEqual(worker.last_result["reset_count"], 2)
 
     def test_exception_is_visible(self):
         worker = self.worker({"fail": True})

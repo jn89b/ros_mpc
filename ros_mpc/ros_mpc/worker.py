@@ -29,11 +29,16 @@ def _serve(connection, config, factory, trace_path=""):
         start = monotonic()
         controller = factory(config)
         connection.send({"kind": "ready", "initialization_s": monotonic() - start})
+        previous_key = None
         while True:
             request = connection.recv()
             if request is None:
                 return
             try:
+                key = (request["generation"], request["key"])
+                if key != previous_key or not request["reuse_solution"]:
+                    controller.reset()
+                previous_key = key
                 result = controller.solve(
                     request["state"], request["target"], request["control"]
                 )
@@ -186,6 +191,11 @@ class SolverWorker:
             "key": key,
             "generation": self.generation,
             "submitted_s": now_s,
+            # Reuse only a result accepted by the parent, still fresh now.
+            "reuse_solution": bool(
+                self.last_result is not None and self.last_error is None
+                and now_s - self.last_result["request"]["submitted_s"]
+                <= self.settings.deadline_s),
         }
         try:
             self._connection.send(request)
