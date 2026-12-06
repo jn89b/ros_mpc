@@ -129,13 +129,13 @@ class CameraEvaluator:
 class TargetExclusionConfig:
     """Provisional airframe radius; finite pole extends down from the target top."""
     geometry: str = "sphere"
-    target_height_m: float = 60.0
     target_radius_m: float = 2.0
     aircraft_radius_m: float = 3.0
     clearance_margin_m: float = 5.0
     target_offset_east_m: float = 0.0
     target_offset_north_m: float = -275.0
     target_offset_up_m: float = -60.0
+    target_height_m: float = 60.0
 
     def __post_init__(self):
         if self.geometry not in ("sphere", "vertical_cylinder", "finite_cylinder"):
@@ -143,7 +143,7 @@ class TargetExclusionConfig:
         if not all(isfinite(v) for k, v in vars(self).items() if k != "geometry"):
             raise ValueError("target exclusion settings must be finite")
         if min(self.target_radius_m, self.aircraft_radius_m, self.target_height_m) <= 0 or self.clearance_margin_m < 0:
-            raise ValueError("target and aircraft radii must be positive; margin nonnegative")
+            raise ValueError("target dimensions and aircraft radius must be positive; margin nonnegative")
 
     @property
     def offset(self):

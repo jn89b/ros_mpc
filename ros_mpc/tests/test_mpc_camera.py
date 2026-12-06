@@ -86,6 +86,9 @@ class CameraTests(unittest.TestCase):
             value = evaluator.evaluate([*position,0,0,0,23], [0,0,60],
                 target_radius_m=1., exclusion_geometry='finite_cylinder', target_height_m=60.)
             self.assertAlmostEqual(value['surface_clearance_m'], expected)
+        legacy = TargetExclusionConfig('sphere', 1., 3., 5., 0., 0., 0.)
+        self.assertEqual(legacy.target_radius_m,1.)
+        self.assertEqual(legacy.target_height_m,60.)
         for height in (0., -1., float('nan')):
             with self.assertRaises(ValueError):
                 TargetExclusionConfig(geometry='finite_cylinder', target_height_m=height)
