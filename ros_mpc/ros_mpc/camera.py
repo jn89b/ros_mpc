@@ -17,7 +17,7 @@ class CameraConfig:
     elevation_deg: float = -30.0
     horizontal_fov_deg: float = 60.0
     vertical_fov_deg: float = 60.0
-    minimum_range_m: float = 5.0
+    minimum_range_m: float = 0.0
     maximum_range_m: float = 100.0
     target_offset_east_m: float = 0.0
     target_offset_north_m: float = -275.0
@@ -100,7 +100,17 @@ class CameraEvaluator:
         depth = margins[0]
         horizontal = (margins[2]-margins[1])/2
         vertical = (margins[4]-margins[3])/2
-        r = float(distance)
+        # The symbolic reward keeps its smooth sqrt(r^2+epsilon). Hard
+        # visibility metrics use physical camera-to-target distance so epsilon
+        # cannot push an exact maximum-range target outside the range gate.
+        pitch, yaw = state[4], state[5]
+        nose_direction = np.array([np.cos(pitch)*np.cos(yaw),
+                                   np.cos(pitch)*np.sin(yaw), np.sin(pitch)])
+        camera_delta = (np.asarray(target)-np.asarray(state[:3])
+                        - self.config.offset_forward_m*nose_direction)
+        r = float(np.linalg.norm(camera_delta))
+        margins[5] = r-self.config.minimum_range_m
+        margins[6] = self.config.maximum_range_m-r
         plane_distances = margins.copy()
         plane_distances[1:3] *= np.cos(radians(self.config.horizontal_fov_deg)/2)
         plane_distances[3:5] *= np.cos(radians(self.config.vertical_fov_deg)/2)

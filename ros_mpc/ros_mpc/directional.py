@@ -35,8 +35,19 @@ class DirectionalConfig:
     objective_mode: str = "legacy"
     objective_weights: dict | None = None
     warm_start: bool = True
+    roll_time_constant_s: float = 0.2
+    pitch_time_constant_s: float = 0.1
+    speed_time_constant_s: float = 0.15
 
     def __post_init__(self):
+        for name in ("roll_time_constant_s", "pitch_time_constant_s", "speed_time_constant_s"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+            # RK4's negative-real stability interval ends near -2.78529356.
+            # Use a conservative rounded bound; this is not a physical fit test.
+            if isfinite(self.dt_s) and value <= self.dt_s / 2.785:
+                raise ValueError(f"{name} must be > dt_s / 2.785 for stable RK4 lag integration")
         if type(self.warm_start) is not bool:
             raise ValueError("warm_start must be boolean")
         if type(self.horizon) is not int or self.horizon < 2:
@@ -146,7 +157,12 @@ class AdditiveProblem(DirectionalProblem):
 
 
 def build_model(config: DirectionalConfig) -> PlaneKinematicModel:
-    model = PlaneKinematicModel()
+    model = PlaneKinematicModel(
+        dt_val=config.dt_s,
+        tau_phi=config.roll_time_constant_s,
+        tau_theta=config.pitch_time_constant_s,
+        tau_v=config.speed_time_constant_s,
+    )
     model.set_control_limits(
         {
             "u_phi": {"min": -config.max_roll_rad, "max": config.max_roll_rad},

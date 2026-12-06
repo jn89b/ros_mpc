@@ -25,7 +25,12 @@ class PayloadObjectiveTests(unittest.TestCase):
         self.assertAlmostEqual(side[1], 1.)
         self.assertAlmostEqual(behind[1], 2.)
         self.assertGreater(terms([150, 0, 60])[2], 0.)
-        self.assertGreater(terms([1, 0, 60])[2], 0.)
+        self.assertEqual(terms([1, 0, 60])[2], 0.)
+        archived = CameraConfig(**(asdict(self.camera) | {'minimum_range_m': 5.}))
+        archived_penalty = payload_terms(state, ca.DM([1, 0, 60]), archived)[2]
+        self.assertGreater(float(archived_penalty), 0.)
+        # Coincidence remains finite with no minimum-range violation in 0..R.
+        self.assertEqual(terms([.01, 0, 60])[2], 0.)
 
     def test_gradients_finite_and_active_outside_fov(self):
         x, target = ca.MX.sym('x', 7), ca.MX.sym('target', 3)

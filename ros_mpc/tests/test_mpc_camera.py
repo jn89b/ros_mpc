@@ -7,6 +7,47 @@ from ros_mpc.directional import DirectionalConfig, DirectionalController
 
 
 class CameraTests(unittest.TestCase):
+    def test_maximum_range_settings_cover_zero_through_maximum(self):
+        state = [0., 0., 0., 0., 0., 0., 23.]
+        self.assertEqual(CameraConfig().minimum_range_m, 0.)
+        for maximum in (5., 15., 100.):
+            with self.subTest(maximum=maximum):
+                evaluator = CameraEvaluator(CameraConfig(elevation_deg=0., offset_forward_m=0.,
+                                                         maximum_range_m=maximum))
+                for distance in (0., 1., maximum/2, maximum):
+                    result = evaluator.evaluate(state, [distance, 0., 0.])
+                    self.assertTrue(result['in_range'])
+                    self.assertEqual(result['range_m'], distance)
+                    if distance > 0:
+                        self.assertTrue(result['in_view'])
+                    if distance == maximum:
+                        self.assertEqual(result['frustum_margin_6_m'], 0.)
+                outside = evaluator.evaluate(state, [np.nextafter(maximum, np.inf), 0., 0.])
+                self.assertFalse(outside['in_range'])
+                self.assertFalse(outside['in_view'])
+
+    def test_explicit_archived_minimum_range_is_preserved(self):
+        evaluator = CameraEvaluator(CameraConfig(elevation_deg=0., offset_forward_m=0.,
+                                                 minimum_range_m=5., maximum_range_m=15.))
+        state = [0., 0., 0., 0., 0., 0., 23.]
+        self.assertFalse(evaluator.evaluate(state, [4.99, 0., 0.])['in_range'])
+        exact = evaluator.evaluate(state, [5., 0., 0.])
+        self.assertTrue(exact['in_range'])
+        self.assertTrue(exact['in_view'])
+        self.assertEqual(exact['frustum_margin_5_m'], 0.)
+
+    def test_physical_range_includes_rotated_nose_translation(self):
+        evaluator = CameraEvaluator(CameraConfig(elevation_deg=0., offset_forward_m=.5,
+                                                 maximum_range_m=5.))
+        state = [10., 20., 30., .3, .2, .7, 23.]
+        nose = np.array([np.cos(.2)*np.cos(.7), np.cos(.2)*np.sin(.7), np.sin(.2)])
+        target = np.array(state[:3])+5.5*nose
+        result = evaluator.evaluate(state, target)
+        self.assertAlmostEqual(result['range_m'], 5., places=12)
+        # Geometry's differentiable distance/reward is still regularized.
+        _, _, smooth_distance = evaluator.function(state, target)
+        self.assertGreater(float(smooth_distance), result['range_m'])
+
     def test_boresight_range_and_behind(self):
         evaluator = CameraEvaluator(CameraConfig(azimuth_deg=-90., elevation_deg=-45., minimum_range_m=30., maximum_range_m=250.))
         x = [0., 0., 100., 0., 0., 0., 23.]

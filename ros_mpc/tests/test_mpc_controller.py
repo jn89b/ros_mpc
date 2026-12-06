@@ -15,6 +15,49 @@ from ros_mpc.PlaneOptControl import PlaneOptControl
 
 
 class ControllerTests(unittest.TestCase):
+    def test_time_constants_preserve_default_model_derivatives(self):
+        from ros_mpc.models.MathModel import PlaneKinematicModel
+        config = DirectionalConfig()
+        model = build_model(config)
+        legacy = PlaneKinematicModel()
+        self.assertEqual((model.tau_phi, model.tau_theta, model.tau_v), (.2, .1, .15))
+        state = np.array([10., 20., 100., .1, -.03, .7, 23.])
+        control = np.array([.2, .04, .1, 25.])
+        actual = np.asarray(model.function(state, control)).ravel()
+        np.testing.assert_array_equal(actual, np.asarray(legacy.function(state, control)).ravel())
+        self.assertAlmostEqual(actual[3], (.2-.1)/.2)
+        self.assertAlmostEqual(actual[4], (-.04+.03)/.1)
+        self.assertAlmostEqual(actual[6], (25.-23.)/.15)
+
+    def test_custom_time_constants_reach_real_model_and_rk4(self):
+        config = DirectionalConfig(roll_time_constant_s=.8, pitch_time_constant_s=.4,
+                                   speed_time_constant_s=.6)
+        model = build_model(config)
+        state = np.array([0., 0., 100., .1, -.03, .7, 23.])
+        control = np.array([.2, .04, .1, 25.])
+        actual = np.asarray(model.function(state, control)).ravel()
+        self.assertEqual(model.dt_val, config.dt_s)
+        self.assertAlmostEqual(actual[3], (.2-.1)/.8)
+        self.assertAlmostEqual(actual[4], (-.04+.03)/.4)
+        self.assertAlmostEqual(actual[6], (25.-23.)/.6)
+        problem = DirectionalProblem(MPCParams(Q=np.eye(7), R=np.eye(4), N=2, dt=.1), model)
+        controls = np.repeat(control[:, None], 2, axis=1)
+        states, _ = problem.rollout_initial_guess(state, controls)
+        for index, command, tau in ((3, control[0], .8), (4, -control[1], .4), (6, control[3], .6)):
+            a = -config.dt_s/tau
+            amplification = 1+a+a*a/2+a**3/6+a**4/24
+            self.assertAlmostEqual(states[index, 1], command+(state[index]-command)*amplification)
+
+    def test_time_constants_reject_invalid_or_unstable_lags(self):
+        names = ("roll_time_constant_s", "pitch_time_constant_s", "speed_time_constant_s")
+        for name in names:
+            for value in (0., -1., float('nan'), float('inf'), True, "0.2", .1/2.785, .01):
+                with self.subTest(name=name, value=value), self.assertRaisesRegex(ValueError, name):
+                    DirectionalConfig(**{name: value})
+            DirectionalConfig(**{name: .1/2.785+1e-6})
+            with self.assertRaisesRegex(ValueError, 'stable RK4'):
+                DirectionalConfig(dt_s=.6, **{name: .2})
+
     def test_time_shifted_seed_uses_new_state_and_preserves_dynamics(self):
         controller = DirectionalController(DirectionalConfig(solver_budget_s=1.))
         state = np.array([0., 0., 100., 0., 0., 0., 22.])

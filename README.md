@@ -60,3 +60,14 @@ and must not bypass result validation. Failures, changed targets, expired
 horizons and worker route/input resets discard it. The worker permits reuse only
 when its previous result was accepted and is still fresh at submission. No dual
 multipliers are reused. See root `docs/mpc-warm-start.md` for measured limits.
+
+## Kinematic lag settings
+
+`DirectionalConfig` exposes `roll_time_constant_s`, `pitch_time_constant_s` and
+`speed_time_constant_s` with unchanged defaults 0.2, 0.1 and 0.15 seconds.
+Values must be finite, positive and greater than `dt_s / 2.785` for stable RK4
+lag integration. Guidance forwards the startup/read-only parameters
+`mpc_roll_time_constant_s`, `mpc_pitch_time_constant_s` and
+`mpc_speed_time_constant_s`. These configure the existing model expressions;
+measure aircraft response separately before selecting calibrated values. See the
+root `docs/mpc-time-constant-config.md` for the API and regression audit.
