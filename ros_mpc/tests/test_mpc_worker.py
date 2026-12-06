@@ -1,0 +1,105 @@
+import time
+import unittest
+from ros_mpc.worker import SolverWorker, WorkerSettings
+
+
+class FakeController:
+    def __init__(self, config):
+        self.config = config
+
+    def solve(self, state, target, control):
+        time.sleep(self.config.get("delay", 0))
+        if self.config.get("fail"):
+            raise ValueError("injected solver failure")
+        return {
+            "solution": {},
+            "solver_status": "Solve_Succeeded",
+            "solve_latency_s": 0.001,
+        }
+
+
+def broken_factory(config):
+    raise RuntimeError("missing solver backend")
+
+
+class WorkerTests(unittest.TestCase):
+    def wait(self, worker, predicate):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            worker.poll()
+            if predicate():
+                return
+            time.sleep(0.001)
+        self.fail("worker did not reach expected state: " + str(worker.last_error))
+
+    def worker(self, config=None, factory=FakeController):
+        worker = SolverWorker(config or {}, factory=factory)
+        self.addCleanup(worker.close)
+        self.wait(worker, lambda: worker.ready or worker.solver_status == "fatal")
+        return worker
+
+    def test_one_inflight_success_and_reset(self):
+        worker = self.worker({"delay": 0.01})
+        self.assertTrue(worker.submit((0,) * 7, (0,) * 7, (0,) * 4, ("route", 0)))
+        self.assertFalse(worker.submit((1,) * 7, (0,) * 7, (0,) * 4, ("route", 0)))
+        self.wait(worker, lambda: not worker.busy)
+        self.assertIsNotNone(worker.last_result)
+        worker.reset()
+        self.assertIsNone(worker.last_result)
+
+    def test_inflight_result_after_reset_is_rejected(self):
+        worker = self.worker({"delay": 0.01})
+        worker.submit((0,) * 7, (0,) * 7, (0,) * 4, ("old", 0))
+        worker.reset()
+        self.wait(worker, lambda: not worker.busy)
+        self.assertIsNone(worker.last_result)
+        self.assertEqual(worker.last_error, "superseded result")
+
+    def test_timeout_counted_once(self):
+        worker = self.worker({"delay": 0.09})
+        worker.submit((0,) * 7, (0,) * 7, (0,) * 4, ("route", 0))
+        self.wait(worker, lambda: not worker.busy)
+        self.assertIsNone(worker.last_result)
+        self.assertEqual(worker.deadline_misses, 1)
+        self.assertEqual(worker.consecutive_failures, 1)
+
+    def test_exception_is_visible(self):
+        worker = self.worker({"fail": True})
+        worker.submit((0,) * 7, (0,) * 7, (0,) * 4, ("route", 0))
+        self.wait(worker, lambda: not worker.busy)
+        self.assertIn("injected solver failure", worker.last_error)
+        self.assertEqual(worker.consecutive_failures, 1)
+
+    def test_missing_backend_and_bounded_shutdown(self):
+        worker = self.worker(factory=broken_factory)
+        self.assertIn("missing solver backend", worker.last_error)
+        hung = self.worker({"delay": 10})
+        hung.submit((0,) * 7, (0,) * 7, (0,) * 4, ("route", 0))
+        start = time.monotonic()
+        hung.close()
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertFalse(hung._process.is_alive())
+        hung.close()
+
+    def test_invalid_timing_rejected(self):
+        for args in (
+            {"solve_rate_hz": 10},
+            {"deadline_s": 0.1},
+            {"deadline_s": float("nan")},
+        ):
+            with self.assertRaises(ValueError):
+                WorkerSettings(**args)
+
+    def test_submillisecond_timer_jitter_does_not_skip_period(self):
+        worker = self.worker()
+        start = time.monotonic()
+        worker.submit((0,) * 7, (0,) * 7, (0,) * 4, ("route", 0), start)
+        self.wait(worker, lambda: not worker.busy)
+        self.assertFalse(
+            worker.submit((0,) * 7, (0,) * 7, (0,) * 4, ("route", 0), start + 0.01)
+        )
+        self.assertTrue(
+            worker.submit(
+                (0,) * 7, (0,) * 7, (0,) * 4, ("route", 0), start + 1 / 30 - 0.0001
+            )
+        )

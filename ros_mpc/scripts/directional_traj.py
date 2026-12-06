@@ -20,7 +20,7 @@ from ros_mpc.rotation_utils import (ned_to_enu_states,
 # from optitraj.mpc.PlaneOptControl import PlaneOptControl
 from ros_mpc.PlaneOptControl import PlaneOptControl
 from optitraj.utils.data_container import MPCParams
-from optitraj.close_loop import CloseLoopSim
+from ros_mpc.directional import DirectionalConfig, DirectionalController, select_reference
 from apmuas_ros.drone_math import geodetic_to_cartesian, convert_all_to_cartesian
 
 # from rl_ros.PID import FirstOrderFilter, PID
@@ -542,10 +542,8 @@ class DirectionalTraj(Node):
         thrust_cmd = np.ones(len(ned_states['v'])) * thrust_cmd
         traj_msg.thrust = thrust_cmd.tolist() 
 
-        phi_cmd_rad: float = states['phi'][time_idx]
-        theta_cmd_rad: float = states['theta'][time_idx]
-        psi_cmd_rad: float = states['psi'][time_idx]
-        vel_cmd: float = states['v'][time_idx]
+        phi_cmd_rad, theta_cmd_rad, psi_cmd_rad, vel_cmd = select_reference(
+            solution, time_idx * 0.1, 0.1)
 
         self.pub_traj.publish(traj_msg)
         self.update_controls(
@@ -729,43 +727,8 @@ def main(args=None):
     traj_node = DirectionalTraj()
     rclpy.spin_once(traj_node)
 
-    control_limits_dict: Dict[str, Dict[str, float]] = {
-        'u_phi': {'min': -np.deg2rad(45), 'max': np.deg2rad(45)},
-        'u_theta': {'min': -np.deg2rad(10), 'max': np.deg2rad(10)},
-        'u_psi': {'min': -np.deg2rad(180), 'max': np.deg2rad(180)},
-        'v_cmd': {'min': 20.0, 'max': 30.0}
-    }
-    state_limits_dict: Dict[str, Dict[str, float]] = {
-        'x': {'min': -np.inf, 'max': np.inf},
-        'y': {'min': -np.inf, 'max': np.inf},
-        'z': {'min': 50, 'max': 150},
-        'phi': {'min': -np.deg2rad(45), 'max': np.deg2rad(45)},
-        'theta': {'min': -np.deg2rad(15), 'max': np.deg2rad(15)},
-        'psi': {'min': -np.pi, 'max': np.pi},
-        'v': {'min': 20, 'max': 30.0}
-    }
+    controller = DirectionalController(DirectionalConfig())
 
-    plane_model: PlaneKinematicModel = build_model(
-        control_limits_dict, state_limits_dict)
-
-    Q: np.diag = np.diag([1.0, 1.0, 1.0, 0, 0, 0, 0])
-    R: np.diag = np.diag([0.25, 0.25, 0.25, 1])
-
-    mpc_params: MPCParams = MPCParams(Q=Q, R=R, N=15, dt=0.1)
-    plane_opt_control: PlaneOptControl = PlaneOptControl(
-        mpc_params=mpc_params, casadi_model=plane_model)
-
-    u_0: np.array = np.array([0, 0, 0, 15])
-
-    closed_loop_sim: CloseLoopSim = CloseLoopSim(
-        optimizer=plane_opt_control,
-        x_init=traj_node.enu_state,
-        x_final=np.zeros(7),   # will be overwritten each tick
-        print_every=1000,
-        u0=u_0,
-        N=100
-    )
-    
     #TODO: The waypoints and subgoals are complelety different need to fix this 
 
     while rclpy.ok():
@@ -808,12 +771,10 @@ def main(args=None):
 
             # Solve one MPC step
             start_sol_time: float = time.time()
-            closed_loop_sim.x_init = traj_node.enu_state
-            solution: Dict[str, Any] = closed_loop_sim.run_single_step(
-                xF=xF,
-                x0=traj_node.enu_state,
-                u0=traj_node.current_enu_controls
-            )
+            previous = traj_node.current_enu_controls
+            if not np.isfinite(previous).all():
+                previous = np.array([0., 0., traj_node.enu_state[5], 21.])
+            solution = controller.solve(traj_node.enu_state, xF, previous)["solution"]
             
             delta_sol_time: float = time.time() - start_sol_time
             distance = np.linalg.norm(traj_node.enu_state[0:2] - xF[0:2])

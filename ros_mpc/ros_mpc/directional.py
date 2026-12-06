@@ -1,0 +1,178 @@
+"""Directional script's model/objective behind a ROS-independent OptiTraj API.
+
+Model angles: phi positive turns left, theta positive climbs; yaw is ENU.
+These are NOT ROS FLU roll/pitch. The stack adapter owns that conversion.
+The legacy exponentially weighted cost is intentionally preserved for comparison.
+"""
+
+from dataclasses import dataclass
+from math import ceil, isfinite, pi
+from time import monotonic
+
+import casadi as ca
+import numpy as np
+from optitraj.mpc.optimization import OptimalControlProblem
+from optitraj.utils.data_container import MPCParams
+
+from .models.MathModel import PlaneKinematicModel
+from .PlaneOptControl import PlaneOptControl as LegacyProblem
+
+
+@dataclass(frozen=True)
+class DirectionalConfig:
+    horizon: int = 15
+    dt_s: float = 0.1
+    minimum_altitude_m: float = 50.0
+    maximum_altitude_m: float = 150.0
+    minimum_speed_mps: float = 20.0
+    maximum_speed_mps: float = 30.0
+    max_roll_rad: float = pi / 4
+    max_pitch_rad: float = pi / 12
+    max_pitch_control_rad: float = pi / 18
+    solver_budget_s: float = 0.04
+
+    def __post_init__(self):
+        if type(self.horizon) is not int or self.horizon < 2:
+            raise ValueError("MPC horizon must be an integer >= 2")
+        if not all(isfinite(v) for v in vars(self).values()):
+            raise ValueError("MPC settings must be finite")
+        if (
+            min(
+                self.dt_s,
+                self.minimum_speed_mps,
+                self.max_roll_rad,
+                self.max_pitch_rad,
+                self.max_pitch_control_rad,
+                self.solver_budget_s,
+            )
+            <= 0
+        ):
+            raise ValueError("MPC timestep, speed, angles and budget must be positive")
+        if (
+            self.minimum_altitude_m >= self.maximum_altitude_m
+            or self.minimum_speed_mps >= self.maximum_speed_mps
+        ):
+            raise ValueError("MPC lower limits must be below upper limits")
+        if (
+            max(self.max_roll_rad, self.max_pitch_rad, self.max_pitch_control_rad)
+            >= pi / 2
+        ):
+            raise ValueError("MPC attitude limits must be below pi/2")
+
+
+class DirectionalProblem(OptimalControlProblem):
+    # Reuse the existing expressions verbatim, including the known accumulation
+    # defect. Only solver orchestration comes from OptiTraj, not the legacy fork.
+    compute_dynamics_cost = LegacyProblem.compute_dynamics_cost
+    compute_total_cost = LegacyProblem.compute_total_cost
+
+
+def build_model(config: DirectionalConfig) -> PlaneKinematicModel:
+    model = PlaneKinematicModel()
+    model.set_control_limits(
+        {
+            "u_phi": {"min": -config.max_roll_rad, "max": config.max_roll_rad},
+            "u_theta": {
+                "min": -config.max_pitch_control_rad,
+                "max": config.max_pitch_control_rad,
+            },
+            "u_psi": {"min": -pi, "max": pi},
+            "v_cmd": {"min": config.minimum_speed_mps, "max": config.maximum_speed_mps},
+        }
+    )
+    model.set_state_limits(
+        {
+            "x": {"min": -np.inf, "max": np.inf},
+            "y": {"min": -np.inf, "max": np.inf},
+            "z": {"min": config.minimum_altitude_m, "max": config.maximum_altitude_m},
+            "phi": {"min": -config.max_roll_rad, "max": config.max_roll_rad},
+            "theta": {"min": -config.max_pitch_rad, "max": config.max_pitch_rad},
+            "psi": {"min": -pi, "max": pi},
+            "v": {"min": config.minimum_speed_mps, "max": config.maximum_speed_mps},
+        }
+    )
+    return model
+
+
+def select_reference(solution, elapsed_s: float, dt_s: float):
+    """First prediction at/after elapsed time; never extrapolate past the horizon."""
+    if not isfinite(elapsed_s) or elapsed_s < 0 or not isfinite(dt_s) or dt_s <= 0:
+        raise ValueError("invalid prediction time")
+    index = max(1, ceil(elapsed_s / dt_s))
+    values = tuple(
+        float(solution["states"][key][index]) for key in ("phi", "theta", "psi", "v")
+    )
+    if not all(isfinite(v) for v in values):
+        raise ValueError("nonfinite MPC reference")
+    return values
+
+
+class DirectionalController:
+    def __init__(self, config=DirectionalConfig()):
+        self.config = config
+        self.model = build_model(config)
+        self.problem = DirectionalProblem(
+            MPCParams(
+                Q=np.diag([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+                R=np.diag([0.25, 0.25, 0.25, 1.0]),
+                N=config.horizon,
+                dt=config.dt_s,
+            ),
+            self.model,
+        )
+        self.problem.init_optimization(
+            {
+                "ipopt": {
+                    "linear_solver": "mumps",
+                    "print_level": 0,
+                    "sb": "yes",
+                    "max_wall_time": config.solver_budget_s,
+                    "max_iter": 150,
+                    "tol": 1e-6,
+                    "acceptable_tol": 1e-4,
+                    "bound_relax_factor": 0.0,
+                },
+                "print_time": False,
+                "expand": True,
+            }
+        )
+
+    def solve(self, state, target, previous_control):
+        arrays = [np.asarray(v, dtype=float) for v in (state, target, previous_control)]
+        for value, size in zip(arrays, (7, 7, 4)):
+            if value.shape != (size,) or not np.isfinite(value).all():
+                raise ValueError("MPC requires finite state[7], target[7], control[4]")
+        for i, limits in enumerate(self.model.state_limits.values()):
+            if not limits["min"] <= arrays[0][i] <= limits["max"]:
+                raise ValueError("measured state outside MPC model envelope")
+        start = monotonic()
+        raw = self.problem.solve(*arrays)
+        stats = self.problem.solver.stats()
+        if not stats.get("success") or stats["return_status"] not in (
+            "Solve_Succeeded",
+            "Solved_To_Acceptable_Level",
+        ):
+            raise ValueError("solver: " + str(stats.get("return_status", "unknown")))
+        flat = np.asarray(raw["x"]).ravel()
+        residual = np.asarray(raw["g"]).ravel()
+        lower = np.asarray(
+            self.problem.pack_variables_fn(**self.problem.lbx)["flat"]
+        ).ravel()
+        upper = np.asarray(
+            self.problem.pack_variables_fn(**self.problem.ubx)["flat"]
+        ).ravel()
+        if (
+            not np.isfinite(flat).all()
+            or not np.isfinite(residual).all()
+            or np.max(np.abs(residual)) > 1e-4
+            or np.any(flat < lower - 1e-6)
+            or np.any(flat > upper + 1e-6)
+        ):
+            raise ValueError("solver returned an invalid or infeasible candidate")
+        solution = self.problem.get_solution(raw)
+        return {
+            "solution": solution,
+            "solver_status": stats["return_status"],
+            "solve_latency_s": monotonic() - start,
+            "iterations": int(stats.get("iter_count", 0)),
+        }

@@ -61,13 +61,13 @@ ament_package()
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   set(_pytest_tests
-    # tests/testDroneCommander.py
-    # Add other test files here
+    tests/test_mpc_controller.py
+    tests/test_mpc_worker.py
   )
   foreach(_test_path ${_pytest_tests})
     get_filename_component(_test_name ${_test_path} NAME_WE)
     ament_add_pytest_test(${_test_name} ${_test_path}
-      APPEND_ENV PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}
+      APPEND_ENV PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}
       TIMEOUT 60
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
