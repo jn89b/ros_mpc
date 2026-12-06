@@ -67,6 +67,19 @@ def geometry(state, target, config):
     return margins, reward, distance
 
 
+def finite_cylinder_distance_squared(position, top, radius, height):
+    """Squared distance to a solid pole; top is ENU and the base is top.z-height.
+
+    Squared positive parts keep cap/side joins continuously differentiable.
+    The radial epsilon is subtracted so it cannot overestimate safe clearance.
+    """
+    delta = position - top
+    radial = ca.sqrt(ca.sumsqr(delta[:2]) + 1e-12) - 1e-6
+    side_gap = ca.fmax(radial - radius, 0)
+    cap_gap = ca.fmax(ca.fmax(delta[2], -height-delta[2]), 0)
+    return side_gap**2 + cap_gap**2
+
+
 class CameraEvaluator:
     def __init__(self, config):
         self.config = config
@@ -74,11 +87,14 @@ class CameraEvaluator:
         self.function = ca.Function("camera", [x, target], list(geometry(x, target, config)))
 
     def evaluate(self, state, target, target_radius_m=2.0, aircraft_radius_m=3.0,
-                 exclusion_geometry="sphere"):
-        if exclusion_geometry not in ("sphere", "vertical_cylinder"):
+                 exclusion_geometry="sphere", target_height_m=60.0):
+        if exclusion_geometry not in ("sphere", "vertical_cylinder", "finite_cylinder"):
             raise ValueError("unsupported target exclusion geometry")
         if not np.isfinite(state).all() or not np.isfinite(target).all():
             raise ValueError("camera evaluation requires finite inputs")
+        if not all(isfinite(v) and v > 0 for v in
+                   (target_radius_m, aircraft_radius_m, target_height_m)):
+            raise ValueError("target dimensions and aircraft radius must be finite and positive")
         margins, reward, distance = self.function(state, target)
         margins = np.asarray(margins).reshape(-1)
         depth = margins[0]
@@ -91,11 +107,16 @@ class CameraEvaluator:
         center_distance = float(np.linalg.norm(np.asarray(target)-np.asarray(state[:3])))
         lateral_distance = float(np.linalg.norm(np.asarray(target[:2])-np.asarray(state[:2])))
         clearance_distance = lateral_distance if exclusion_geometry == "vertical_cylinder" else center_distance
+        surface_clearance = clearance_distance-target_radius_m-aircraft_radius_m
+        if exclusion_geometry == "finite_cylinder":
+            side_gap = max(lateral_distance-target_radius_m, 0.)
+            cap_gap = max(state[2]-target[2], target[2]-target_height_m-state[2], 0.)
+            surface_clearance = float(np.hypot(side_gap, cap_gap))-aircraft_radius_m
         return {"in_view": bool(margins.min() >= 0),
                 "full_target_in_view": bool(plane_distances.min() >= target_radius_m),
                 "smooth_visibility": float(reward), "range_m": r,
                 "center_distance_m": center_distance,
-                "surface_clearance_m": clearance_distance-target_radius_m-aircraft_radius_m,
+                "surface_clearance_m": surface_clearance,
                 "lateral_center_distance_m": lateral_distance,
                 "lateral_surface_clearance_m": lateral_distance-target_radius_m-aircraft_radius_m,
                 "boresight_error_deg": float(np.degrees(np.arctan2(np.hypot(horizontal,vertical),depth))),
@@ -106,8 +127,9 @@ class CameraEvaluator:
 
 @dataclass(frozen=True)
 class TargetExclusionConfig:
-    """Provisional airframe radius; cylinder excludes lateral overlap at any height."""
+    """Provisional airframe radius; finite pole extends down from the target top."""
     geometry: str = "sphere"
+    target_height_m: float = 60.0
     target_radius_m: float = 2.0
     aircraft_radius_m: float = 3.0
     clearance_margin_m: float = 5.0
@@ -116,11 +138,11 @@ class TargetExclusionConfig:
     target_offset_up_m: float = -60.0
 
     def __post_init__(self):
-        if self.geometry not in ("sphere", "vertical_cylinder"):
-            raise ValueError("target exclusion geometry must be sphere or vertical_cylinder")
+        if self.geometry not in ("sphere", "vertical_cylinder", "finite_cylinder"):
+            raise ValueError("target exclusion geometry must be sphere, vertical_cylinder or finite_cylinder")
         if not all(isfinite(v) for k, v in vars(self).items() if k != "geometry"):
             raise ValueError("target exclusion settings must be finite")
-        if min(self.target_radius_m, self.aircraft_radius_m) <= 0 or self.clearance_margin_m < 0:
+        if min(self.target_radius_m, self.aircraft_radius_m, self.target_height_m) <= 0 or self.clearance_margin_m < 0:
             raise ValueError("target and aircraft radii must be positive; margin nonnegative")
 
     @property

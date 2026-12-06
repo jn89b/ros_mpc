@@ -30,3 +30,11 @@ The optical sensor is called **payload** in new study reports and plots. Existin
 accepts `sphere` (unchanged default) or `vertical_cylinder`. The cylinder uses
 horizontal separation at every predicted knot, regardless of height, with the
 same speed-bound padding. The aircraft radius remains a provisional envelope.
+
+`finite_cylinder` additionally accepts positive `target_height_m` (default 60 m).
+Its target point is the top center, with the base one height below it. Constraint
+distance is measured to the entire solid pole, then expanded by the aircraft
+radius, clearance margin and unchanged inter-knot padding. This permits flight
+over the top with sufficient vertical clearance; it does not require lateral
+separation above the cap. The legacy objective and other geometry modes remain
+unchanged. See the root `docs/mpc-close-pole-study.md` for tests and flight limits.

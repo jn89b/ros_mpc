@@ -79,7 +79,16 @@ class DirectionalProblem(OptimalControlProblem):
             radius = target_exclusion.exclusion_radius_m + casadi_model.state_limits['v']['max']*self.dt/2
             dimensions = 2 if target_exclusion.geometry == "vertical_cylinder" else 3
             for k in range(self.N+1):
-                self.g = ca.vertcat(self.g, ca.sumsqr(self.X[:dimensions,k]-target[:dimensions])-radius**2)
+                if target_exclusion.geometry == "finite_cylinder":
+                    from .camera import finite_cylinder_distance_squared
+                    distance_squared = finite_cylinder_distance_squared(
+                        self.X[:3, k], target, target_exclusion.target_radius_m,
+                        target_exclusion.target_height_m)
+                    buffer = radius - target_exclusion.target_radius_m
+                    residual = distance_squared - buffer**2
+                else:
+                    residual = ca.sumsqr(self.X[:dimensions,k]-target[:dimensions])-radius**2
+                self.g = ca.vertcat(self.g, residual)
 
     def constraint_bounds(self):
         lower = np.zeros(self.g.numel())
