@@ -125,3 +125,10 @@ The old `direction_time_constant_s`, `turn_rate_time_constant_s`, and
 `maximum_turn_rate_rad_s` apply only when `bank_lag=False`. The new mode does not
 use yaw rate as course rate. Pole constraints index the target after all eight
 measured states; tests cover this parameter offset and warm starts.
+
+In bank mode, `maximum_climb_rate_mps` bounds the requested vertical response.
+The measured/predicted climb state is bounded by
+`minimum_speed_mps*sin(max_pitch_rad)`, so a lag transient can return toward the
+commanded rate without exceeding the existing predicted pitch envelope. Measured
+pitch is also checked by the stack. This separation follows the first pilot's
+recorded −3.23345 m/s descent through a 3 m/s requested-response cap.

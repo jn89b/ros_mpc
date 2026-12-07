@@ -65,8 +65,10 @@ class NavigationModel(CasadiModel):
         self.turn_limit = min(c.maximum_turn_rate_rad_s,
                               9.81*np.tan(c.max_roll_rad)/c.maximum_speed_mps)
         self.bank_command_limit = min(c.max_roll_rad, np.arctan(c.lateral_acceleration_limit_mps2/9.81))
-        self.climb_limit = min(c.maximum_climb_rate_mps,
-                               c.minimum_speed_mps*np.sin(c.max_pitch_rad))
+        geometric_climb_limit = c.minimum_speed_mps*np.sin(c.max_pitch_rad)
+        self.climb_limit = (geometric_climb_limit if c.bank_lag else
+                            min(c.maximum_climb_rate_mps, geometric_climb_limit))
+        self.climb_command_limit = min(c.maximum_climb_rate_mps, self.climb_limit)
         self.define_state_space()
         state_limits = {
             "x": {"min": -np.inf, "max": np.inf},
@@ -103,7 +105,7 @@ class NavigationModel(CasadiModel):
         _, _, z, rate, climb, direction, speed = ca.vertsplit(self.states[:7])
         direction_cmd, altitude_cmd, speed_cmd = ca.vertsplit(self.controls)
         turn_limit = self.turn_limit
-        climb_limit = self.climb_limit
+        climb_limit = self.climb_command_limit
         def bound(value, limit):
             return limit * ca.tanh(value / limit)
         horizontal_speed = ca.sqrt(speed**2-climb**2)

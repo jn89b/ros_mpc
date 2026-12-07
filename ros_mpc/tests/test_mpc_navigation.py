@@ -11,6 +11,35 @@ from ros_mpc.worker import _controller_factory
 
 
 class NavigationTests(unittest.TestCase):
+    def test_coarse_bank_horizon_recorded_initial_state(self):
+        # Recorded pilot startup; generous offline budget verifies formulation,
+        # while the separate benchmark records actual runtime failures/timings.
+        config = NavigationConfig(bank_lag=True, dt_s=.2, solver_budget_s=1.,
+            objective_mode='range_boresight',
+            camera=dict(maximum_range_m=10., target_offset_east_m=8.5, target_offset_north_m=-275., target_offset_up_m=0.),
+            target_exclusion=dict(geometry='finite_cylinder', target_radius_m=1., target_height_m=60.,
+                aircraft_radius_m=3., clearance_margin_m=3., target_offset_east_m=8.5,
+                target_offset_north_m=-275., target_offset_up_m=0.))
+        controller = NavigationController(config)
+        result = controller.solve([17.423679,1756.635986,63.4,.0078055,.0119617,1.5603163,22.6392,-.00904375],
+            [17.422354,2155.730171,60.009626,0,0,1.57079965,23,0], [1.5603163,63.4,22.6392])
+        self.assertEqual(result['solver_status'], 'Solve_Succeeded')
+        self.assertEqual(config.horizon*config.dt_s, 3.)
+        self.assertEqual(len(result['solution']['states']['bank']), 16)
+    def test_bank_mode_climb_transient_preserves_pitch_envelope(self):
+        model = NavigationModel(NavigationConfig(bank_lag=True))
+        self.assertEqual(model.climb_command_limit, 3.)
+        self.assertAlmostEqual(model.climb_limit, 20*np.sin(pi/12))
+        state = [0, 0, 63.096, .285, -3.2334513664, 1.44, 22.052, -.067]
+        derivative = np.asarray(model.function(state, [1.44, 50, 23])).ravel()
+        self.assertGreater(derivative[4], 0.)  # Returns toward the bounded demand.
+        self.assertLess(abs(float(attitude_state(ca.DM(state), True)[4])), pi/12)
+        controller = NavigationController(NavigationConfig(bank_lag=True, horizon=5, solver_budget_s=.5))
+        result = controller.solve(state, [0, 100, 60, 0, 0, 1.44, 23, 0], [1.44, 60, 23])
+        self.assertEqual(result['solver_status'], 'Solve_Succeeded')
+        state[4] = -model.climb_limit-.01
+        with self.assertRaisesRegex(ValueError, 'model envelope'):
+            controller.solve(state, [0, 100, 60, 0, 0, 1.44, 23, 0], [1.44, 60, 23])
     def test_bank_lag_speed_scaling_and_heading_offset(self):
         config = NavigationConfig(bank_lag=True)
         model = NavigationModel(config)
