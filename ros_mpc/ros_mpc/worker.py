@@ -80,8 +80,8 @@ class WorkerSettings:
 
         if not isfinite(self.solve_rate_hz) or not 20 <= self.solve_rate_hz <= 30:
             raise ValueError("MPC solve rate must be 20–30 Hz")
-        if not isfinite(self.deadline_s) or not 0 < self.deadline_s <= 0.1:
-            raise ValueError("MPC deadline must be in (0, 0.1] seconds")
+        if not isfinite(self.deadline_s) or not 0 < self.deadline_s <= 0.2:
+            raise ValueError("MPC deadline must be in (0, 0.2] seconds")
 
 
 class SolverWorker:

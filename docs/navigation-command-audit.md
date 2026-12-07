@@ -64,7 +64,9 @@ The first slew penalty uses the caller-supplied previous navigation command,
 passed through three additional optimizer parameters. Primal rollout and elapsed-time shifted warm starts, failure reset, changed-target
 reset, solver status checks, finite values and constraint/bound residual checks
 are inherited. The persistent worker retains one request in flight, generation
-reset and deadline rejection. Default deadline stays 50 ms; 100 ms remains opt-in.
+reset and deadline rejection. Default deadline stays 50 ms; deadlines through 200 ms are opt-in.
+The earlier 100 ms runs remain separate evidence; the later 200 ms policy does
+not renew original request times or relax solver result validation.
 A solver budget is not an end-to-end deadline guarantee. Solver failure never
 produces a command. The controller has no ROS or vehicle IO.
 
