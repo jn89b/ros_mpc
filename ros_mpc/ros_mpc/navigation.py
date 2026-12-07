@@ -20,6 +20,8 @@ def angle_error(command, direction):
 @dataclass(frozen=True)
 class NavigationConfig(DirectionalConfig):
     objective_mode: str = "tracking"
+    navigation_reduce_heading_state: bool = False
+    navigation_control_blocks: str = ""
     navigation_cruise_speed_weight: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
@@ -36,6 +38,11 @@ class NavigationConfig(DirectionalConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        if type(self.navigation_reduce_heading_state) is not bool:
+            raise ValueError('navigation_reduce_heading_state must be boolean')
+        if self.navigation_reduce_heading_state and not self.bank_lag:
+            raise ValueError('heading reduction requires bank_lag')
+        control_blocks(self.navigation_control_blocks, self.horizon)
         weight = self.navigation_cruise_speed_weight
         if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
             raise ValueError('navigation_cruise_speed_weight must be finite and nonnegative')
@@ -153,11 +160,91 @@ def attitude_state(state, bank_lag=False):
     return ca.vertcat(state[:3], bank, ca.asin(state[4]/state[6]), heading, state[6])
 
 
+def control_blocks(value, horizon):
+    """Empty text preserves independent commands at every prediction interval."""
+    if not isinstance(value, str):
+        raise ValueError('navigation_control_blocks must be comma-separated integers')
+    if value == "":
+        return [1] * horizon
+    try:
+        blocks = [int(part) for part in value.split(',')]
+    except ValueError as error:
+        raise ValueError('navigation_control_blocks must be comma-separated integers') from error
+    if any(block <= 0 for block in blocks) or sum(blocks) != horizon:
+        raise ValueError('navigation_control_blocks must be positive and sum to horizon')
+    return blocks
+
+
+class ReducedNavigationSolver:
+    """Compress only the NLP; preserve OptiTraj's full trajectory API and checks.
+
+    Heading offset equals measured P[7] at every knot. Controls are shared
+    within blocks. All remaining dynamics and every pole constraint are kept.
+    Expanded results are checked by DirectionalController, including eliminated
+    heading equalities. No solver tolerance or bound is relaxed here.
+    """
+    def __init__(self, problem, cost, options):
+        n = problem.casadi_model.n_states
+        state_count = n * (problem.N + 1)
+        blocks = control_blocks(problem.config.navigation_control_blocks, problem.N)
+        starts = np.cumsum([0] + blocks[:-1]).tolist()
+        reduce_heading = problem.config.navigation_reduce_heading_state
+        self.indices = [i for i in range(state_count) if not (reduce_heading and i % n == 7)]
+        self.indices += [state_count + 3*k + j for k in starts for j in range(3)]
+        lookup = {full: reduced for reduced, full in enumerate(self.indices)}
+        z = ca.MX.sym('reduced_navigation', len(self.indices))
+        expanded = [problem.P[7] if reduce_heading and i % n == 7 else z[lookup[i]]
+                    for i in range(state_count)]
+        for start, length in zip(starts, blocks):
+            for _ in range(length):
+                expanded.extend(z[lookup[state_count + 3*start + j]] for j in range(3))
+        full = ca.vertcat(*expanded)
+        self.constraint_indices = [i for i in range(problem.g.numel())
+            if not (reduce_heading and i < problem.equality_count and i % n == 7)]
+        cost_g = ca.Function('full_navigation', [problem.OPT_variables, problem.P],
+                             [cost, problem.g])
+        reduced_cost, full_g = cost_g(full, problem.P)
+        self.expand = ca.Function('expand_navigation', [z, problem.P], [full, full_g])
+        self.native = ca.nlpsol('reduced_solver', 'ipopt', dict(
+            x=z, p=problem.P, f=reduced_cost, g=full_g[self.constraint_indices]), options)
+
+    def __call__(self, **args):
+        reduced = dict(args)
+        for key in ('x0', 'lbx', 'ubx'):
+            reduced[key] = ca.DM(args[key])[self.indices]
+        for key in ('lbg', 'ubg'):
+            reduced[key] = ca.DM(args[key])[self.constraint_indices]
+        result = self.native(**reduced)
+        full, residual = self.expand(result['x'], args['p'])
+        # Multipliers belong to the reduced problem; do not expose wrong shapes.
+        return dict(x=full, g=residual, f=result['f'])
+
+    def stats(self):
+        return self.native.stats()
+
+
 class NavigationProblem(DirectionalProblem):
     def __init__(self, params, model, config, camera=None, target_exclusion=None):
         self.config = config
         self.camera = camera
         super().__init__(params, model, target_exclusion)
+
+    def init_solver(self, cost_fn, solver_opts=None, max_wall_time_sec=3.):
+        if self.config.navigation_reduce_heading_state or self.config.navigation_control_blocks:
+            self.solver = ReducedNavigationSolver(self, cost_fn, solver_opts)
+        else:
+            super().init_solver(cost_fn, solver_opts, max_wall_time_sec)
+
+    def rollout_initial_guess(self, state, controls):
+        # Project shifted controls onto the blocks before rolling out dynamics.
+        controls = np.asarray(controls, dtype=float).copy()
+        if controls.shape != (3, self.N) or not np.isfinite(controls).all():
+            raise ValueError('rollout requires finite controls of model shape')
+        start = 0
+        for length in control_blocks(self.config.navigation_control_blocks, self.N):
+            controls[:, start:start+length] = controls[:, start:start+1]
+            start += length
+        return super().rollout_initial_guess(state, controls)
 
     def _parameter_length(self):
         return 2*self.casadi_model.n_states+3  # measured state, target, previous command

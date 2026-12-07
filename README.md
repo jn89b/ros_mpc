@@ -132,3 +132,14 @@ The measured/predicted climb state is bounded by
 commanded rate without exceeding the existing predicted pitch envelope. Measured
 pitch is also checked by the stack. This separation follows the first pilot's
 recorded −3.23345 m/s descent through a 3 m/s requested-response cap.
+
+
+## Reduced navigation solver experiment
+
+NavigationConfig accepts `navigation_reduce_heading_state=True` with bank lag
+and optional `navigation_control_blocks="1,1,2,3,4,4"` for a 15-interval horizon.
+The constant measured heading offset becomes an NLP parameter, while shared later
+commands reduce independent control variables. Defaults preserve the earlier NLP.
+Full output trajectories, bounds, dynamics and exclusion checks remain unchanged;
+blocking deliberately restricts the candidate controls. See
+[the audit](docs/navigation-command-audit.md) and the root navigation study.

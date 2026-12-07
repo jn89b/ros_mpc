@@ -1,5 +1,6 @@
 """Offline navigation command model and real optimizer regression checks."""
 import unittest
+from unittest.mock import patch
 from dataclasses import replace
 from math import pi
 
@@ -11,6 +12,101 @@ from ros_mpc.worker import _controller_factory
 
 
 class NavigationTests(unittest.TestCase):
+    def test_reduced_solver_preserves_heading_cost_and_full_constraints(self):
+        base = NavigationConfig(bank_lag=True, horizon=5, solver_budget_s=1.,
+            objective_mode='range_boresight', camera=dict(maximum_range_m=10., elevation_deg=0.),
+            target_exclusion=dict(geometry='finite_cylinder', target_radius_m=1.,
+                target_height_m=60., aircraft_radius_m=3., clearance_margin_m=3.,
+                target_offset_north_m=0., target_offset_up_m=0.))
+        state = [0., 0., 65., .03, 0., 1.4, 23., .12]
+        target = [0., 120., 60., 0., 0., 1.57, 23., 0.]
+        command = [1.4, 65., 23.]
+        original = NavigationController(base).solve(state, target, command)
+        reduced = NavigationController(replace(base, navigation_reduce_heading_state=True))
+        result = reduced.solve(state, target, command)
+        self.assertAlmostEqual(original['objective_value'], result['objective_value'], places=5)
+        np.testing.assert_allclose(result['solution']['states']['heading_offset'], .12)
+        self.assertEqual(len(reduced.problem.solver.indices), 7*6+3*5)
+        self.assertEqual(len(reduced.problem.solver.constraint_indices), 7*6+6)
+        state[-1] = -.2
+        updated = reduced.solve(state, target, command)
+        self.assertEqual(updated['initial_guess_mode'], 'shifted')
+        np.testing.assert_allclose(updated['solution']['states']['heading_offset'], -.2)
+        # An initial pole intersection must remain infeasible after reduction.
+        state[:3] = target[:3]
+        with self.assertRaises(ValueError):
+            reduced.solve(state, target, command)
+        self.assertIsNone(reduced._warm_controls)
+
+    def test_blocked_commands_and_warm_rollout(self):
+        controller = NavigationController(NavigationConfig(bank_lag=True, horizon=5,
+            solver_budget_s=1., navigation_reduce_heading_state=True,
+            navigation_control_blocks='1,2,2'))
+        state = np.array([0., 0., 65., .03, 0., 1.4, 23., .12])
+        target = [0., 120., 60., 0., 0., 1.57, 23., 0.]
+        controls = np.array([[1., 1.1, 1.2, 1.3, 1.4], [60.,61.,62.,63.,64.], [21.,22.,23.,24.,25.]])
+        x, u = controller.problem.rollout_initial_guess(state, controls)
+        np.testing.assert_array_equal(u[:, 1], u[:, 2])
+        np.testing.assert_array_equal(u[:, 3], u[:, 4])
+        for k in range(5):
+            np.testing.assert_allclose(x[:,k+1], np.array(controller.problem._rollout_step(x[:,k], u[:,k])).ravel())
+        for _ in range(2):
+            result = controller.solve(state, target, [1.4, 65.,23.])
+            for values in result['solution']['controls'].values():
+                self.assertEqual(values[1], values[2])
+                self.assertEqual(values[3], values[4])
+        self.assertEqual(result['initial_guess_mode'], 'shifted')
+        self.assertEqual(len(controller.problem.solver.indices), 7*6+3*3)
+
+    def test_reduced_solver_timeout_rejects_result_and_resets_seed(self):
+        controller = NavigationController(NavigationConfig(bank_lag=True, horizon=5,
+            solver_budget_s=1., navigation_reduce_heading_state=True,
+            navigation_control_blocks='1,2,2'))
+        state = [0., 0., 65., .03, 0., 1.4, 23., .12]
+        target = [0., 120., 60., 0., 0., 1.57, 23., 0.]
+        command = [1.4, 65., 23.]
+        controller.solve(state, target, command)
+        # Recorded approach replays hit Maximum_WallTime_Exceeded. Even if a
+        # solver provides numerical variables, unsuccessful status is not usable.
+        with patch.object(controller.problem.solver, 'stats', return_value={
+                'success': False, 'return_status': 'Maximum_WallTime_Exceeded'}):
+            with self.assertRaisesRegex(ValueError, 'Maximum_WallTime_Exceeded'):
+                controller.solve(state, target, command)
+        self.assertIsNone(controller._warm_controls)
+        self.assertEqual(controller.solve(state, target, command)['initial_guess_mode'], 'rollout')
+
+    def test_recorded_post_guard_infeasible_state_is_not_a_command(self):
+        # Captured after the simplified balanced run's output window ended.
+        # The unrestricted NLP also reports infeasible on this measurement.
+        # A generous offline budget isolates rejection from wall-time expiry.
+        config = NavigationConfig(bank_lag=True, dt_s=.2, solver_budget_s=1.,
+            navigation_reduce_heading_state=True, navigation_control_blocks='1,1,2,3,4,4',
+            navigation_cruise_speed_weight=1., objective_mode='range_boresight',
+            objective_weights=dict(range_weight=1., boresight_weight=65.82304782192995,
+                waypoint_weight=.05, control_weight=.01, slew_weight=.1, range_violation_weight=0.),
+            camera=dict(maximum_range_m=10., minimum_range_m=0., elevation_deg=0.,
+                target_offset_east_m=8.5, target_offset_north_m=-275., target_offset_up_m=0.),
+            target_exclusion=dict(geometry='finite_cylinder', target_radius_m=1., target_height_m=60.,
+                aircraft_radius_m=3., clearance_margin_m=3., target_offset_east_m=8.5,
+                target_offset_north_m=-275., target_offset_up_m=0.))
+        controller = NavigationController(config)
+        with self.assertRaisesRegex(ValueError, 'solver: Infeasible_Problem_Detected'):
+            controller.solve(
+                [24.37506866455078,1866.74169921875,64.371,.3059830367565158,
+                 -1.9743465185165405,1.4572644777731723,21.241985321044922,-.050503948097416096],
+                [17.747212310147283,2189.4461367617405,60.00415408039093,0.,0.,1.570819054488048,23.,0.],
+                [3.141322174920756,133.4890803677098,21.238042466203385])
+        self.assertIsNone(controller._warm_controls)
+
+    def test_reduction_configuration_validation(self):
+        for blocks in ('1,0,14', '1,-1,15', '1,2', '1.0,14', '1,,14', None):
+            with self.subTest(blocks=blocks), self.assertRaises(ValueError):
+                NavigationConfig(navigation_control_blocks=blocks)
+        with self.assertRaises(ValueError):
+            NavigationConfig(navigation_reduce_heading_state=True)
+        with self.assertRaises(ValueError):
+            NavigationConfig(bank_lag=True, navigation_reduce_heading_state=1)
+
     def test_cruise_cost_replaces_speed_trim_and_tracks_route_reference(self):
         for weight in (0., 1., 2.):
             config = NavigationConfig(horizon=2, navigation_cruise_speed_weight=weight,

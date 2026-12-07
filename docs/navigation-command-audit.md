@@ -157,3 +157,26 @@ workspace `docs/mpc-navigation-study.md` records image and flight results,
 including failed checks. The simulation study resolves independent distance and
 angle references into existing range and boresight weights; they are not new
 physical FOV/range limits.
+
+
+## Reduced navigation NLP (2026-12-07)
+
+Opt-in `navigation_reduce_heading_state=True` substitutes the measured heading
+minus course parameter into every prediction point. The public eight-state
+interface and solution traces remain intact. `navigation_control_blocks` accepts
+a comma-separated list of positive lengths summing to the horizon. Empty text
+retains the previous independent controls. The study uses `1,1,2,3,4,4`.
+
+The adapter compresses the NLP variables and omits only the now-identically-zero
+heading equalities. It expands the solver result, then runs the original full
+bounds and constraint checks. Pole constraints and inter-knot padding are not
+removed. Shifted warm-start controls are projected onto their blocks before RK4
+rollout. No OptiTraj files/API changed. The fixed-heading change is algebraically
+equivalent; blocking reduces freedom and can change the chosen trajectory.
+
+Tests cover equivalent objective values without blocking, refreshed nonzero
+heading offsets, warm-start dynamics and repeated blocked controls, invalid
+configuration, and rejection of an initial pole intersection. The first pole
+fixture inherited a target offset, so did not actually intersect the pole; it
+was corrected to explicit zero offsets. Failed evidence is retained in the root
+`.mide-sitl/mpc/simplified-navigation/checks/controller.log`.
