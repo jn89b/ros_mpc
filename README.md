@@ -143,3 +143,30 @@ commands reduce independent control variables. Defaults preserve the earlier NLP
 Full output trajectories, bounds, dynamics and exclusion checks remain unchanged;
 blocking deliberately restricts the candidate controls. See
 [the audit](docs/navigation-command-audit.md) and the root navigation study.
+
+## Optional navigation projection constraint
+
+`NavigationConfig(navigation_guard_projection=True)` requires finite-cylinder
+exclusion. It constrains a conservative lower bound on distance to the pole
+along two seconds of frozen velocity at every predicted knot. This anticipates
+the independent SITL projection guard; the guard itself is unchanged. Horizontal
+and vertical gap minima are computed separately, which is conservative near cap
+edges but still allows overflight. A 1 mm numerical allowance covers the guard's
+search resolution and constraint tolerance at the study dimensions. Smooth
+outward height bounds add at most 5 mm at each cap and avoid a derivative jump
+at zero climb. Existing path padding remains.
+The default is false. Model error and motion between prediction knots remain
+validation limits; this is not an aircraft safety guarantee.
+
+The default worker age limit remains 50 ms. `WorkerSettings(deadline_s=0.5)`
+is supported for the explicitly selected, more lenient simulation experiment.
+Repeated commands retain the original request time. Results older than the
+selected limit remain rejected; this does not establish real-time performance.
+
+With guard projection enabled, initial guesses are checked against pole
+constraints and state bounds. If a shifted or previous-command rollout violates
+those constraints, the controller also tries a level, route-aligned rollout from
+the measured state and uses it only when its violation is lower. Valid warm
+starts are retained. The trace records `route_rollout` when this repair is used;
+the seed is never sent as a command. Optimization and result validation still
+apply, and neither seed guarantees convergence.

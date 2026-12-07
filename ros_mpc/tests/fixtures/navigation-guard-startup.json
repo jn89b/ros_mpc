@@ -1,0 +1,343 @@
+{
+  "provenance": "Tiguar close-approach pilot v2, 2026-12-07; request 7 reached the iteration limit from the shifted seed.",
+  "config": {
+    "horizon": 15,
+    "dt_s": 0.2,
+    "minimum_altitude_m": 50.0,
+    "maximum_altitude_m": 150.0,
+    "minimum_speed_mps": 20.0,
+    "maximum_speed_mps": 30.0,
+    "max_roll_rad": 0.7853981633974483,
+    "max_pitch_rad": 0.2617993877991494,
+    "max_pitch_control_rad": 0.17453292519943295,
+    "roll_state_margin_rad": 0.0,
+    "pitch_state_margin_rad": 0.0,
+    "solver_budget_s": 0.15,
+    "camera": {
+      "weight": 10000.0,
+      "offset_forward_m": 0.01,
+      "azimuth_deg": 0.0,
+      "elevation_deg": -0.0,
+      "horizontal_fov_deg": 60.0,
+      "vertical_fov_deg": 60.0,
+      "minimum_range_m": 0.0,
+      "maximum_range_m": 10.0,
+      "target_offset_east_m": 7.0,
+      "target_offset_north_m": -275.0,
+      "target_offset_up_m": 0.0
+    },
+    "target_exclusion": {
+      "geometry": "finite_cylinder",
+      "target_radius_m": 1.0,
+      "aircraft_radius_m": 3.0,
+      "clearance_margin_m": 0.0,
+      "target_offset_east_m": 7.0,
+      "target_offset_north_m": -275.0,
+      "target_offset_up_m": 0.0,
+      "target_height_m": 60.0
+    },
+    "objective_mode": "range_boresight",
+    "objective_weights": {
+      "range_weight": 1.0,
+      "boresight_weight": 65.82304782192995,
+      "waypoint_weight": 0.05,
+      "control_weight": 0.01,
+      "slew_weight": 0.1,
+      "range_violation_weight": 0.0
+    },
+    "warm_start": true,
+    "roll_time_constant_s": 0.2,
+    "pitch_time_constant_s": 0.1,
+    "speed_time_constant_s": 0.15,
+    "navigation_reduce_heading_state": true,
+    "navigation_control_blocks": "1,1,2,3,4,4",
+    "navigation_guard_projection": true,
+    "navigation_cruise_speed_weight": 1.0,
+    "bank_lag": true,
+    "bank_time_constant_s": 0.5,
+    "course_bank_gain": 0.8726646259971648,
+    "lateral_acceleration_limit_mps2": 4.0,
+    "direction_time_constant_s": 2.0,
+    "turn_rate_time_constant_s": 0.5,
+    "altitude_time_constant_s": 5.0,
+    "climb_time_constant_s": 1.0,
+    "navigation_speed_time_constant_s": 2.0,
+    "maximum_turn_rate_rad_s": 0.13333333333333333,
+    "maximum_climb_rate_mps": 3.0,
+    "maximum_acceleration_mps2": 2.0
+  },
+  "requests": [
+    {
+      "state": [
+        17.448701858520508,
+        1758.72998046875,
+        63.446,
+        0.007789586205035691,
+        0.021394861862063408,
+        1.560316075920841,
+        22.577484130859375,
+        -0.00906451261650254
+      ],
+      "target": [
+        17.43982922141649,
+        2157.3684066145984,
+        60.00333585357666,
+        0.0,
+        0.0,
+        1.5708185841502358,
+        23.0,
+        0.0
+      ],
+      "control": [
+        1.560316075920841,
+        63.446,
+        22.577484130859375
+      ],
+      "key": [
+        "payload-study-payload_balanced:route",
+        0
+      ],
+      "generation": 2,
+      "submitted_s": 23666.469286205,
+      "reuse_solution": false
+    },
+    {
+      "state": [
+        17.457557678222656,
+        1759.6466064453125,
+        63.448,
+        0.007784380577504883,
+        0.022096820175647736,
+        1.560336593287392,
+        22.577484130859375,
+        -0.009103863188157035
+      ],
+      "target": [
+        17.43982922141649,
+        2157.3684066145984,
+        60.00333585357666,
+        0.0,
+        0.0,
+        1.5708185841502358,
+        23.0,
+        0.0
+      ],
+      "control": [
+        1.560336593287392,
+        63.448,
+        22.577484130859375
+      ],
+      "key": [
+        "payload-study-payload_balanced:route",
+        0
+      ],
+      "generation": 2,
+      "submitted_s": 23666.519301069,
+      "reuse_solution": true
+    },
+    {
+      "state": [
+        17.466306686401367,
+        1760.5662841796875,
+        63.45,
+        0.007782364729792127,
+        0.022756855934858322,
+        1.5603639783605112,
+        22.577484130859375,
+        -0.009151882644239606
+      ],
+      "target": [
+        17.43982922141649,
+        2157.3684066145984,
+        60.00333585357666,
+        0.0,
+        0.0,
+        1.5708185841502358,
+        23.0,
+        0.0
+      ],
+      "control": [
+        1.039274402812537,
+        50.00084714170934,
+        24.024033292264527
+      ],
+      "key": [
+        "payload-study-payload_balanced:route",
+        0
+      ],
+      "generation": 2,
+      "submitted_s": 23666.552718617,
+      "reuse_solution": true
+    },
+    {
+      "state": [
+        17.4707088470459,
+        1761.025634765625,
+        63.452,
+        0.00778024271130587,
+        0.02317415364086628,
+        1.5603764825874678,
+        22.58767318725586,
+        -0.009174826997257135
+      ],
+      "target": [
+        17.43982922141649,
+        2157.3684066145984,
+        60.00333585357666,
+        0.0,
+        0.0,
+        1.5708185841502358,
+        23.0,
+        0.0
+      ],
+      "control": [
+        1.0372844376449448,
+        50.00082953201795,
+        24.013548107299737
+      ],
+      "key": [
+        "payload-study-payload_balanced:route",
+        0
+      ],
+      "generation": 2,
+      "submitted_s": 23666.586052724,
+      "reuse_solution": true
+    },
+    {
+      "state": [
+        17.484018325805664,
+        1762.4022216796875,
+        63.456,
+        0.007773249410093078,
+        0.0243078600615263,
+        1.560404923159396,
+        22.58767318725586,
+        -0.009234090621114799
+      ],
+      "target": [
+        17.43982922141649,
+        2157.3684066145984,
+        60.00333585357666,
+        0.0,
+        0.0,
+        1.5708185841502358,
+        23.0,
+        0.0
+      ],
+      "control": [
+        0.9109216789848293,
+        50.000700263677906,
+        24.004268236904128
+      ],
+      "key": [
+        "payload-study-payload_balanced:route",
+        0
+      ],
+      "generation": 2,
+      "submitted_s": 23666.619352498,
+      "reuse_solution": true
+    },
+    {
+      "state": [
+        17.484018325805664,
+        1762.4022216796875,
+        63.456,
+        0.007773249410093078,
+        0.0243078600615263,
+        1.560404923159396,
+        22.58767318725586,
+        -0.009234090621114799
+      ],
+      "target": [
+        17.43982922141649,
+        2157.3684066145984,
+        60.00333585357666,
+        0.0,
+        0.0,
+        1.5708185841502358,
+        23.0,
+        0.0
+      ],
+      "control": [
+        0.9092694317094763,
+        50.000693006167886,
+        23.999980160359605
+      ],
+      "key": [
+        "payload-study-payload_balanced:route",
+        0
+      ],
+      "generation": 2,
+      "submitted_s": 23666.652726676,
+      "reuse_solution": true
+    },
+    {
+      "state": [
+        17.492774963378906,
+        1763.2999267578125,
+        63.458,
+        0.007721936330199487,
+        0.01865222305059433,
+        1.560419838527459,
+        22.575946807861328,
+        -0.009264836610301419
+      ],
+      "target": [
+        17.43982922141649,
+        2157.3684066145984,
+        60.00333585357666,
+        0.0,
+        0.0,
+        1.5708185841502358,
+        23.0,
+        0.0
+      ],
+      "control": [
+        0.8696843081888534,
+        50.00067389800909,
+        23.984060399330673
+      ],
+      "key": [
+        "payload-study-payload_balanced:route",
+        0
+      ],
+      "generation": 2,
+      "submitted_s": 23666.686186741,
+      "reuse_solution": true
+    },
+    {
+      "state": [
+        17.506072998046875,
+        1764.670166015625,
+        63.461,
+        0.006596355233341706,
+        0.008027909323573112,
+        1.560433898242962,
+        22.575946807861328,
+        -0.00923552649614967
+      ],
+      "target": [
+        17.43982922141649,
+        2157.3684066145984,
+        60.00333585357666,
+        0.0,
+        0.0,
+        1.5708185841502358,
+        23.0,
+        0.0
+      ],
+      "control": [
+        0.8691876803351306,
+        50.000673889544494,
+        23.984056758833226
+      ],
+      "key": [
+        "payload-study-payload_balanced:route",
+        0
+      ],
+      "generation": 2,
+      "submitted_s": 23666.735915071,
+      "reuse_solution": true
+    }
+  ]
+}

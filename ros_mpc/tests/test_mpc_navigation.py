@@ -7,11 +7,122 @@ from math import pi
 import casadi as ca
 import numpy as np
 
-from ros_mpc.navigation import NavigationConfig, NavigationController, NavigationModel, attitude_state
+from ros_mpc.navigation import (NavigationConfig, NavigationController, NavigationModel,
+                               attitude_state, projected_pole_distance_lower_bound_squared)
 from ros_mpc.worker import _controller_factory
 
 
 class NavigationTests(unittest.TestCase):
+    def test_projection_bound_does_not_overestimate_segment_distance(self):
+        p, v = ca.MX.sym('p', 3), ca.MX.sym('v', 3)
+        top = ca.DM([0.,0.,60.])
+        bound = ca.Function('projection_bound', [p,v],
+            [projected_pole_distance_lower_bound_squared(p,v,top,1.,60.)])
+        rng = np.random.default_rng(64)
+        cases = [(np.array([-20.,0.,60.]), np.array([23.,0.,0.])),
+                 (np.array([0.,0.,67.]), np.zeros(3)),
+                 (np.array([-20.,8.,60.]), np.array([23.,0.,0.]))]
+        cases += [(rng.uniform([-50,-50,-10],[50,50,90]),rng.uniform(-30,30,3)) for _ in range(100)]
+        for position, velocity in cases:
+            points = position + np.linspace(0.,2.,1001)[:,None]*velocity
+            side = np.maximum(np.linalg.norm(points[:,:2],axis=1)-1.,0.)
+            cap = np.maximum.reduce([points[:,2]-60.,-points[:,2],np.zeros(len(points))])
+            sampled = np.min(side**2+cap**2)
+            self.assertLessEqual(float(bound(position,velocity)),sampled+1e-9)
+        self.assertAlmostEqual(float(bound([-20.,0.,60.],[23.,0.,0.])),0.)
+        self.assertAlmostEqual(float(bound([0.,0.,67.],[23.,0.,0.])),6.995**2)
+
+    def test_recorded_zero_climb_transition_converges(self):
+        # Pilot v1 stalled at the nonsmooth cap-interval transition, even with
+        # a 1 s offline budget. Smooth outward bounds retain conservative geometry.
+        controller = NavigationController(NavigationConfig(bank_lag=True, dt_s=.2,
+            solver_budget_s=1., navigation_reduce_heading_state=True,
+            navigation_control_blocks='1,1,2,3,4,4', navigation_guard_projection=True,
+            navigation_cruise_speed_weight=1., objective_mode='range_boresight',
+            objective_weights=dict(range_weight=1.,boresight_weight=65.82304782192995,
+                waypoint_weight=.05,control_weight=.01,slew_weight=.1,range_violation_weight=0.),
+            camera=dict(maximum_range_m=10.,elevation_deg=0.,target_offset_east_m=7.,
+                        target_offset_north_m=-275.,target_offset_up_m=0.),
+            target_exclusion=dict(geometry='finite_cylinder',target_radius_m=1.,
+                aircraft_radius_m=3.,clearance_margin_m=0.,target_height_m=60.,
+                target_offset_east_m=7.,target_offset_north_m=-275.,target_offset_up_m=0.)))
+        result = controller.solve(
+            [17.41269874572754,1755.9207763671875,63.445,.004311419557780275,
+             .01647721417248249,1.5604335751639693,22.629236221313477,-.008988529594754269],
+            [17.340440969963403,2148.1927555818447,60.001251741886136,0.,0.,1.570793641685733,23.,0.],
+            [.8709089552172404,50.00069507142752,23.9945083123884])
+        self.assertEqual(result['solver_status'],'Solve_Succeeded')
+
+    def test_projection_cap_gradient_is_continuous_at_zero_climb(self):
+        climb = ca.MX.sym('climb')
+        distance = projected_pole_distance_lower_bound_squared(
+            ca.DM([0.,0.,67.]),ca.vertcat(23.,0.,climb),ca.DM([0.,0.,60.]),1.,60.)
+        derivative = ca.Function('cap_gradient',[climb],[ca.jacobian(distance,climb)])
+        self.assertLess(abs(float(derivative(-1e-8))-float(derivative(1e-8))),1e-3)
+
+    def test_recorded_infeasible_seed_uses_lower_violation_route_rollout(self):
+        import json
+        from pathlib import Path
+        data = json.loads((Path(__file__).parent/'fixtures/navigation-guard-startup.json').read_text())
+        controller = NavigationController(NavigationConfig(**dict(data['config'],solver_budget_s=1.)))
+        repaired = 0
+        for request in data['requests']:
+            state, target, previous = (np.array(request[key]) for key in ('state','target','control'))
+            if not request['reuse_solution']:
+                controller.reset()
+            original, _ = super(NavigationController,controller)._initial_guess(
+                state,target,previous,request['submitted_s'])
+            guess, mode = controller._initial_guess(state,target,previous,request['submitted_s'])
+            if mode == 'route_rollout':
+                repaired += 1
+                self.assertLess(controller._seed_violation(guess,state,target,previous),
+                                controller._seed_violation(original,state,target,previous))
+            with patch('ros_mpc.directional.monotonic',return_value=request['submitted_s']):
+                result = controller.solve(state,target,previous)
+            self.assertEqual(result['solver_status'],'Solve_Succeeded')
+        self.assertGreater(repaired,0)
+        # A still-feasible shifted solution retains the normal warm start.
+        _, mode = controller._initial_guess(state,target,previous,controller._warm_started_s+.01)
+        self.assertEqual(mode,'shifted')
+
+    def test_guard_projection_rejects_interior_collision_and_permits_overflight(self):
+        config = NavigationConfig(bank_lag=True, horizon=2, dt_s=.2,
+            navigation_guard_projection=True, solver_budget_s=1.,
+            target_exclusion=dict(geometry='finite_cylinder', target_radius_m=1.,
+                target_height_m=60., aircraft_radius_m=3., clearance_margin_m=0.,
+                target_offset_east_m=0., target_offset_north_m=0., target_offset_up_m=0.))
+        controller = NavigationController(config)
+        problem = controller.problem
+        # Both projected endpoints clear the pole; the middle intersects it.
+        state = np.array([-20., 0., 60., 0., 0., 0., 23., 0.])
+        target = np.array([0., 0., 60., 0., 0., 0., 23., 0.])
+        command = [0., 60., 23.]
+        residuals = ca.Function('guard_residual', [problem.X, problem.U, problem.P],
+                                [problem.g[problem.equality_count:]])
+        def values(s):
+            return np.array(residuals(np.tile(s[:,None], (1,3)),
+                np.tile(np.array(command)[:,None], (1,2)), np.r_[s,target,command])).ravel()
+        self.assertLess(values(state).min(), 0.)
+        # Flying above the finite cap is allowed; no infinite-cylinder shortcut.
+        state[2] = 67.
+        self.assertGreater(values(state).min(), 0.)
+        state[2], state[1] = 60., 7.01
+        self.assertGreater(values(state).min(), 0.)
+        state[1] = 0.
+        with self.assertRaises(ValueError):
+            controller.solve(state, target, command)
+        self.assertIsNone(controller._warm_controls)
+
+    def test_guard_projection_configuration_is_explicit(self):
+        for value in (1, None, 'true'):
+            with self.assertRaises(ValueError):
+                NavigationConfig(navigation_guard_projection=value)
+        with self.assertRaises(ValueError):
+            NavigationConfig(navigation_guard_projection=True)
+        with self.assertRaises(ValueError):
+            NavigationConfig(navigation_guard_projection=True,
+                             target_exclusion=dict(geometry='sphere'))
+
     def test_reduced_solver_preserves_heading_cost_and_full_constraints(self):
         base = NavigationConfig(bank_lag=True, horizon=5, solver_budget_s=1.,
             objective_mode='range_boresight', camera=dict(maximum_range_m=10., elevation_deg=0.),

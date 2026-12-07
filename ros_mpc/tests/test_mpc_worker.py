@@ -132,7 +132,7 @@ class WorkerTests(unittest.TestCase):
     def test_invalid_timing_rejected(self):
         for args in (
             {"solve_rate_hz": 10},
-            {"deadline_s": 0.200001},
+            {"deadline_s": 0.500001},
             {"deadline_s": 0},
             {"deadline_s": -0.01},
             {"deadline_s": float("inf")},
@@ -189,6 +189,33 @@ class WorkerTests(unittest.TestCase):
             worker.poll(10.381)
             self.assertEqual(worker.last_error, 'deadline exceeded')
             worker.poll(10.382)
+            self.assertEqual(worker.deadline_misses, 1)
+
+    def test_opt_in_500ms_accepts_350ms_and_rejects_late_result(self):
+        self.assertEqual(WorkerSettings().deadline_s, .05)
+        with patch('ros_mpc.worker.mp.get_context') as context:
+            connection, child = Mock(), Mock()
+            context.return_value.Pipe.return_value = connection, child
+            connection.poll.return_value = False
+            worker = SolverWorker({}, WorkerSettings(deadline_s=.5))
+            self.addCleanup(worker.close)
+            worker.ready = True
+            worker.submit((0,)*7, (0,)*7, (0,)*4, ('route',0), 10.)
+            request = connection.send.call_args.args[0]
+            connection.poll.side_effect = [True, False]
+            connection.recv.return_value = dict(kind='result', request=request,
+                completed_s=10.3, error=None, solver_status='Solve_Succeeded')
+            worker.poll(10.35)
+            self.assertEqual(worker.last_result['request']['submitted_s'], 10.)
+            connection.poll.side_effect = None
+            worker.submit((0,)*7, (0,)*7, (0,)*4, ('route',0), 10.4)
+            late_request = connection.send.call_args.args[0]
+            connection.poll.side_effect = [True, False]
+            connection.recv.return_value = dict(kind='result', request=late_request,
+                completed_s=10.91, error=None, solver_status='Solve_Succeeded')
+            worker.poll(10.92)
+            self.assertEqual(worker.last_error, 'deadline exceeded')
+            self.assertEqual(worker.last_result['request']['submitted_s'], 10.)
             self.assertEqual(worker.deadline_misses, 1)
 
     def test_submillisecond_timer_jitter_does_not_skip_period(self):

@@ -17,11 +17,37 @@ def angle_error(command, direction):
     return ca.atan2(ca.sin(command-direction), ca.cos(command-direction))
 
 
+def projected_pole_distance_lower_bound_squared(position, velocity, top, radius, height):
+    """Conservative distance to a finite pole over two seconds of straight motion.
+
+    Minimize horizontal and vertical gaps separately. Every segment point has
+    at least both gaps, even when their minima occur at different times. Their
+    squared sum therefore cannot overestimate the true minimum distance. This
+    is exact for level side passes and conservative near a rounded cap edge.
+    """
+    delta = position - top
+    horizontal_velocity = velocity[:2]
+    closest_time = ca.fmin(2., ca.fmax(0., -ca.dot(delta[:2], horizontal_velocity) /
+                                      ca.fmax(ca.sumsqr(horizontal_velocity), 1e-12)))
+    closest_horizontal = delta[:2] + closest_time*horizontal_velocity
+    radial = ca.sqrt(ca.sumsqr(closest_horizontal) + 1e-12) - 1e-6
+    side_gap = ca.fmax(radial - radius, 0.)
+    end_height = delta[2] + 2.*velocity[2]
+    # Smooth *outward* interval bounds avoid a derivative jump at zero climb.
+    # The 1 cm smoothing scale adds at most 5 mm of conservatism at each cap.
+    span = ca.sqrt((end_height-delta[2])**2 + .01**2)
+    low = (delta[2] + end_height - span) / 2
+    high = (delta[2] + end_height + span) / 2
+    cap_gap = ca.fmax(0., ca.fmax(low, -height-high))
+    return side_gap**2 + cap_gap**2
+
+
 @dataclass(frozen=True)
 class NavigationConfig(DirectionalConfig):
     objective_mode: str = "tracking"
     navigation_reduce_heading_state: bool = False
     navigation_control_blocks: str = ""
+    navigation_guard_projection: bool = False
     navigation_cruise_speed_weight: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
@@ -37,7 +63,13 @@ class NavigationConfig(DirectionalConfig):
     maximum_acceleration_mps2: float = 2.0
 
     def __post_init__(self):
+        if type(self.navigation_guard_projection) is not bool:
+            raise ValueError('navigation_guard_projection must be boolean')
         super().__post_init__()
+        if self.navigation_guard_projection and (
+                self.target_exclusion is None or
+                self.target_exclusion.get('geometry') != 'finite_cylinder'):
+            raise ValueError('guard projection requires finite_cylinder target exclusion')
         if type(self.navigation_reduce_heading_state) is not bool:
             raise ValueError('navigation_reduce_heading_state must be boolean')
         if self.navigation_reduce_heading_state and not self.bank_lag:
@@ -228,6 +260,22 @@ class NavigationProblem(DirectionalProblem):
         self.config = config
         self.camera = camera
         super().__init__(params, model, target_exclusion)
+        if config.navigation_guard_projection:
+            target = self.P[model.n_states:model.n_states+3] + ca.DM(target_exclusion.offset)
+            # Account for the independent SITL guard at each predicted knot.
+            # Original padded path constraints remain in DirectionalProblem.
+            # This does not compensate for aircraft/model mismatch.
+            # 1 mm covers the guard's conservative finite-search error
+            # (<0.14 mm at 30 m/s) and the 1e-4 squared-residual tolerance.
+            buffer = target_exclusion.aircraft_radius_m + target_exclusion.clearance_margin_m + .001
+            for k in range(self.N + 1):
+                state = self.X[:, k]
+                horizontal_speed = ca.sqrt(state[6]**2 - state[4]**2)
+                velocity = ca.vertcat(horizontal_speed*ca.cos(state[5]),
+                                      horizontal_speed*ca.sin(state[5]), state[4])
+                residual = projected_pole_distance_lower_bound_squared(state[:3], velocity, target,
+                    target_exclusion.target_radius_m, target_exclusion.target_height_m) - buffer**2
+                self.g = ca.vertcat(self.g, residual)
 
     def init_solver(self, cost_fn, solver_opts=None, max_wall_time_sec=3.):
         if self.config.navigation_reduce_heading_state or self.config.navigation_control_blocks:
@@ -288,6 +336,37 @@ class NavigationProblem(DirectionalProblem):
 
 
 class NavigationController(DirectionalController):
+    def _seed_violation(self, guess, state, target, previous_control):
+        states, controls = guess
+        residual = np.asarray(self._seed_constraints(
+            states, controls, np.r_[state,target,previous_control])).ravel()
+        if not (np.isfinite(residual).all() and np.isfinite(states).all() and np.isfinite(controls).all()):
+            return float('inf')
+        violation = max(0., float(-np.min(residual)))
+        for i, limits in enumerate(self.model.state_limits.values()):
+            violation = max(violation, float(np.max(limits['min']-states[i])),
+                            float(np.max(states[i]-limits['max'])))
+        return violation if np.isfinite(violation) else float('inf')
+
+    def _initial_guess(self, state, target, previous_control, now_s):
+        guess, mode = super()._initial_guess(state, target, previous_control, now_s)
+        if not self.config.navigation_guard_projection or guess is None:
+            return guess, mode
+        violation = self._seed_violation(guess, state, target, previous_control)
+        if violation <= 1e-4:
+            return guess, mode
+        # An accepted old trajectory need not remain feasible from the latest
+        # measurement. Try a route-aligned, level seed before entering IPOPT.
+        # This is only an optimizer seed: it never bypasses optimization or gates.
+        command = np.array([np.arctan2(np.sin(target[5]),np.cos(target[5])),
+                            state[2], np.clip(target[6], self.config.minimum_speed_mps,
+                                              self.config.maximum_speed_mps)])
+        candidate = self.problem.rollout_initial_guess(
+            state, np.repeat(command[:,None], self.config.horizon, axis=1))
+        if self._seed_violation(candidate, state, target, previous_control) + 1e-6 < violation:
+            return candidate, 'route_rollout'
+        return guess, mode
+
     def __init__(self, config=NavigationConfig()):
         self.config = config
         self.reset()
@@ -312,3 +391,7 @@ class NavigationController(DirectionalController):
             "print_time": False,
             "expand": True,
         })
+        if config.navigation_guard_projection:
+            p = self.problem
+            self._seed_constraints = ca.Function('seed_constraints', [p.X,p.U,p.P],
+                                                 [p.g[p.equality_count:]])
