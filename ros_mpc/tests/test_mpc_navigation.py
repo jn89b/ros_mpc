@@ -11,6 +11,27 @@ from ros_mpc.worker import _controller_factory
 
 
 class NavigationTests(unittest.TestCase):
+    def test_cruise_cost_replaces_speed_trim_and_tracks_route_reference(self):
+        for weight in (0., 1., 2.):
+            config = NavigationConfig(horizon=2, navigation_cruise_speed_weight=weight,
+                objective_weights=dict(waypoint_weight=0., control_weight=.01, slew_weight=0.))
+            controller = NavigationController(config)
+            p = controller.problem
+            cost = ca.Function('cruise_cost', [p.X, p.U, p.P], [p.compute_total_cost()])
+            for reference in (21., 23., 29.):
+                state = np.array([0., 0., 60., 0., 0., 0., reference])
+                for offset in (-1., 0., 1.):
+                    command = np.array([0., 60., reference+offset])
+                    actual = float(cost(np.tile(state[:,None], (1,3)),
+                        np.tile(command[:,None], (1,2)), np.r_[state,state,command]))
+                    expected = (weight if weight else .01/100)*offset**2
+                    self.assertAlmostEqual(actual, expected)
+
+    def test_cruise_weight_rejects_invalid_settings(self):
+        for value in (-1., float('inf'), float('nan'), True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                NavigationConfig(navigation_cruise_speed_weight=value)
+
     def test_coarse_bank_horizon_recorded_initial_state(self):
         # Recorded pilot startup; generous offline budget verifies formulation,
         # while the separate benchmark records actual runtime failures/timings.

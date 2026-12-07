@@ -140,3 +140,20 @@ strategy tests in a network-disabled container. Regressions cover sticky datum
 rejection, loss-of-input reset, replacement route, measured envelope rejection
 with an otherwise fresh result, fixed direction targets and explicit point
 course. These checks supplement the 50 solver/package tests above.
+
+## Balanced payload cruise cost (2026-12-07)
+
+`NavigationConfig.navigation_cruise_speed_weight` is an optional finite,
+nonnegative weight (default zero). Positive values replace only the normalized
+speed element of the legacy trim cost with `weight*(speed_cmd-goal_speed)^2`,
+using a 1 m/s reference scale. Course/altitude trim, slew costs, bounds, model,
+warm start and hard exclusion constraints are unchanged. The goal speed remains
+an input from the route. No OptiTraj API was modified.
+
+Regression tests evaluate the actual symbolic objective at custom route speeds,
+check exact zero-weight compatibility, reject negative/nonfinite/boolean weights,
+and reconstruct real solved objectives in the workspace study suite. The
+workspace `docs/mpc-navigation-study.md` records image and flight results,
+including failed checks. The simulation study resolves independent distance and
+angle references into existing range and boresight weights; they are not new
+physical FOV/range limits.

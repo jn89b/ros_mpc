@@ -20,6 +20,7 @@ def angle_error(command, direction):
 @dataclass(frozen=True)
 class NavigationConfig(DirectionalConfig):
     objective_mode: str = "tracking"
+    navigation_cruise_speed_weight: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
     course_bank_gain: float = 0.8726646259971648  # 5000 centidegrees/radian
@@ -35,6 +36,9 @@ class NavigationConfig(DirectionalConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        weight = self.navigation_cruise_speed_weight
+        if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
+            raise ValueError('navigation_cruise_speed_weight must be finite and nonnegative')
         if type(self.bank_lag) is not bool:
             raise ValueError('bank_lag must be boolean')
         if self.objective_mode == "legacy":
@@ -176,6 +180,10 @@ class NavigationProblem(DirectionalProblem):
             tracking = ca.sumsqr((self.X[:3, k+1]-goal[:3])/100)
             trim_error = ca.vertcat(angle_error(u[0], goal[5]), (u[1]-goal[2])/100,
                                     (u[2]-goal[6])/(c.maximum_speed_mps-c.minimum_speed_mps))
+            # Replace the legacy speed trim, rather than charging both costs.
+            if c.navigation_cruise_speed_weight > 0:
+                trim_error = trim_error[:2]
+                total += c.navigation_cruise_speed_weight * (u[2]-goal[6])**2
             slew = ca.vertcat(angle_error(u[0], previous[0]), (u[1]-previous[1])/100,
                              (u[2]-previous[2])/(c.maximum_speed_mps-c.minimum_speed_mps))
             total += (w.waypoint_weight * tracking
