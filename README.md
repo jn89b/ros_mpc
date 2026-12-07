@@ -104,3 +104,24 @@ The first slew cost uses the supplied previous command. Primal controls have
 shape `(3, horizon)` and reuse the existing time-shifted rollout/reset lifecycle.
 The caller must still enforce freshness, authority and result rejection before
 using any command. For interval `k`, use `floor(age/dt)` without extrapolation.
+
+## Navigation bank response (opt-in)
+
+`NavigationConfig(bank_lag=True)` uses eight states: ENU position (relative-home
+altitude), left-positive bank, climb rate, ground course, airspeed, and measured
+heading-minus-course offset. The offset is frozen over each short prediction
+and refreshed at each solve. It is not a wind or sideslip dynamics model.
+
+The course command drives a smooth bank demand bounded by both `max_roll_rad`
+and `atan(lateral_acceleration_limit_mps2/9.81)`. A first-order bank response uses
+`bank_time_constant_s` (default 0.5 s); course rate is
+`9.81*tan(bank)/sqrt(airspeed**2-climb_rate**2)`. The course-to-bank gain defaults
+to 50 degrees per radian of course error, matching the inspected guided P gain's
+units, but omits its filters. These are provisional closed-loop assumptions.
+
+Measured/predicted bank must remain inside `max_roll_rad`; the tighter command
+cap does not reject a valid transient bank state. No state margin is added.
+The old `direction_time_constant_s`, `turn_rate_time_constant_s`, and
+`maximum_turn_rate_rad_s` apply only when `bank_lag=False`. The new mode does not
+use yaw rate as course rate. Pole constraints index the target after all eight
+measured states; tests cover this parameter offset and warm starts.

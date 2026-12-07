@@ -105,7 +105,7 @@ class DirectionalProblem(OptimalControlProblem):
         super().__init__(mpc_params, casadi_model)
         self.equality_count = self.g.numel()
         if target_exclusion is not None:
-            target = self.P[7:10] + ca.DM(target_exclusion.offset)
+            target = self.P[casadi_model.n_states:casadi_model.n_states+3] + ca.DM(target_exclusion.offset)
             # A speed-bound padding at every knot protects the inter-knot
             # model trajectory: any point is within vmax*dt/2 of a knot.
             radius = target_exclusion.exclusion_radius_m + casadi_model.state_limits['v']['max']*self.dt/2

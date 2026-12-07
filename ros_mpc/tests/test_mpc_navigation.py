@@ -11,6 +11,49 @@ from ros_mpc.worker import _controller_factory
 
 
 class NavigationTests(unittest.TestCase):
+    def test_bank_lag_speed_scaling_and_heading_offset(self):
+        config = NavigationConfig(bank_lag=True)
+        model = NavigationModel(config)
+        slow = np.array([0, 0, 65, -.3, 0, 1.4, 22, .1])
+        fast = slow.copy()
+        fast[6] = 30.
+        a = np.asarray(model.function(slow, [.5, 65, 22])).ravel()
+        b = np.asarray(model.function(fast, [.5, 65, 30])).ravel()
+        self.assertAlmostEqual(a[5]*22, b[5]*30)
+        self.assertLess(a[5], -4/30)
+        self.assertEqual(a[7], 0.)
+        pose = np.asarray(attitude_state(ca.DM(slow), True)).ravel()
+        self.assertAlmostEqual(pose[3], -.3)
+        self.assertAlmostEqual(pose[5], 1.5)
+        self.assertLessEqual(model.bank_command_limit, np.arctan(4/9.81))
+
+    def test_bank_lag_recorded_crossing_solves_and_preserves_warm_start(self):
+        controller = NavigationController(NavigationConfig(bank_lag=True, horizon=5, solver_budget_s=.5))
+        state = [0, 0, 65, -.30006071925, .066, 1.45, 21.91908, .02]
+        target = [0, 100, 65, 0, 0, pi/2, 23, 0]
+        first = controller.solve(state, target, [1.45, 65, 23])
+        self.assertEqual(first['solver_status'], 'Solve_Succeeded')
+        self.assertIn('bank', first['solution']['states'])
+        state[-1] = .03
+        second = controller.solve(state, target, [1.45, 65, 23])
+        self.assertEqual(second['initial_guess_mode'], 'shifted')
+        bad = state.copy()
+        bad[3] = pi/4+.001
+        with self.assertRaisesRegex(ValueError, 'model envelope'):
+            controller.solve(bad, target, [1.45, 65, 23])
+        self.assertIsNone(controller._warm_controls)
+
+    def test_bank_lag_finite_pole_uses_eight_state_parameter_offset(self):
+        config = NavigationConfig(bank_lag=True, horizon=5, solver_budget_s=.5,
+            target_exclusion=dict(geometry='finite_cylinder', target_radius_m=1.,
+                target_height_m=60., aircraft_radius_m=3., clearance_margin_m=3.,
+                target_offset_east_m=0., target_offset_north_m=0., target_offset_up_m=0.))
+        controller = NavigationController(config)
+        # Initial position lies within the pole. The target starts at P[8], not P[7].
+        with self.assertRaises(ValueError):
+            controller.solve([50, 60, 60, 0, 0, 0, 23, .2],
+                             [50, 60, 60, 0, 0, 0, 23, 0], [0, 60, 23])
+
     def setUp(self):
         self.config = NavigationConfig(horizon=5, solver_budget_s=.2)
         self.state = np.array([0., 0., 70., 0., 0., 0., 25.])

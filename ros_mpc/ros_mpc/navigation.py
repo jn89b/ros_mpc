@@ -20,6 +20,10 @@ def angle_error(command, direction):
 @dataclass(frozen=True)
 class NavigationConfig(DirectionalConfig):
     objective_mode: str = "tracking"
+    bank_lag: bool = False
+    bank_time_constant_s: float = 0.5
+    course_bank_gain: float = 0.8726646259971648  # 5000 centidegrees/radian
+    lateral_acceleration_limit_mps2: float = 4.0
     direction_time_constant_s: float = 2.0
     turn_rate_time_constant_s: float = 0.5
     altitude_time_constant_s: float = 5.0
@@ -31,9 +35,12 @@ class NavigationConfig(DirectionalConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        if type(self.bank_lag) is not bool:
+            raise ValueError('bank_lag must be boolean')
         if self.objective_mode == "legacy":
             raise ValueError("navigation objective must be tracking or range_boresight")
-        for name in ("direction_time_constant_s", "turn_rate_time_constant_s",
+        for name in ("bank_time_constant_s", "course_bank_gain", "lateral_acceleration_limit_mps2",
+                     "direction_time_constant_s", "turn_rate_time_constant_s",
                      "altitude_time_constant_s", "climb_time_constant_s",
                      "navigation_speed_time_constant_s", "maximum_turn_rate_rad_s",
                      "maximum_climb_rate_mps", "maximum_acceleration_mps2"):
@@ -44,6 +51,8 @@ class NavigationConfig(DirectionalConfig):
                 raise ValueError(name + " must be > dt_s / 2.785")
         if self.maximum_climb_rate_mps >= self.minimum_speed_mps:
             raise ValueError("climb rate must be below minimum airspeed")
+        if self.lateral_acceleration_limit_mps2 > 9.81:
+            raise ValueError('lateral acceleration limit must be <=9.81 m/s2')
 
 
 class NavigationModel(CasadiModel):
@@ -55,18 +64,26 @@ class NavigationModel(CasadiModel):
         # Conservative bounds maintain the configured predicted attitude envelope.
         self.turn_limit = min(c.maximum_turn_rate_rad_s,
                               9.81*np.tan(c.max_roll_rad)/c.maximum_speed_mps)
+        self.bank_command_limit = min(c.max_roll_rad, np.arctan(c.lateral_acceleration_limit_mps2/9.81))
         self.climb_limit = min(c.maximum_climb_rate_mps,
                                c.minimum_speed_mps*np.sin(c.max_pitch_rad))
         self.define_state_space()
-        self.set_state_limits({
+        state_limits = {
             "x": {"min": -np.inf, "max": np.inf},
             "y": {"min": -np.inf, "max": np.inf},
             "z": {"min": c.minimum_altitude_m, "max": c.maximum_altitude_m},
-            "turn_rate": {"min": -self.turn_limit, "max": self.turn_limit},
+            ("bank" if c.bank_lag else "turn_rate"): {
+                "min": -c.max_roll_rad if c.bank_lag else -self.turn_limit,
+                "max": c.max_roll_rad if c.bank_lag else self.turn_limit},
             "climb_rate": {"min": -self.climb_limit, "max": self.climb_limit},
             "psi": {"min": -np.inf, "max": np.inf},
             "v": {"min": c.minimum_speed_mps, "max": c.maximum_speed_mps},
-        })
+        }
+        if c.bank_lag:
+            # Measured heading minus course is held over the short prediction.
+            # It is refreshed each solve, not interpreted as yaw/course-rate equality.
+            state_limits['heading_offset'] = {'min': -pi, 'max': pi}
+        self.set_state_limits(state_limits)
         self.set_control_limits({
             "direction_cmd": {"min": -pi, "max": pi},
             "altitude_cmd": {"min": c.minimum_altitude_m, "max": c.maximum_altitude_m},
@@ -74,8 +91,8 @@ class NavigationModel(CasadiModel):
         })
 
     def define_states(self):
-        self.states = ca.SX.sym("navigation_state", 7)
-        self.n_states = 7
+        self.n_states = 8 if self.config.bank_lag else 7
+        self.states = ca.SX.sym("navigation_state", self.n_states)
 
     def define_controls(self):
         self.controls = ca.SX.sym("navigation_control", 3)
@@ -83,7 +100,7 @@ class NavigationModel(CasadiModel):
 
     def define_state_space(self):
         c = self.config
-        _, _, z, rate, climb, direction, speed = ca.vertsplit(self.states)
+        _, _, z, rate, climb, direction, speed = ca.vertsplit(self.states[:7])
         direction_cmd, altitude_cmd, speed_cmd = ca.vertsplit(self.controls)
         turn_limit = self.turn_limit
         climb_limit = self.climb_limit
@@ -94,6 +111,14 @@ class NavigationModel(CasadiModel):
             angle_error(direction_cmd, direction) / c.direction_time_constant_s,
             turn_limit,
         )
+        if c.bank_lag:
+            requested_bank = bound(c.course_bank_gain * angle_error(direction_cmd, direction),
+                                   self.bank_command_limit)
+            response = (requested_bank-rate)/c.bank_time_constant_s
+            course_rate = 9.81*ca.tan(rate)/horizontal_speed
+        else:
+            response = (requested_turn-rate)/c.turn_rate_time_constant_s
+            course_rate = rate
         requested_climb = bound((altitude_cmd-z) / c.altitude_time_constant_s, climb_limit)
         acceleration = bound(
             (speed_cmd-speed) / c.navigation_speed_time_constant_s,
@@ -103,20 +128,23 @@ class NavigationModel(CasadiModel):
             horizontal_speed * ca.cos(direction),
             horizontal_speed * ca.sin(direction),
             climb,
-            (requested_turn-rate) / c.turn_rate_time_constant_s,
+            response,
             (requested_climb-climb) / c.climb_time_constant_s,
-            rate,
+            course_rate,
             acceleration,
         )
+        if c.bank_lag:
+            derivative = ca.vertcat(derivative, 0.)
         self.function = ca.Function(
             "navigation_dynamics", [self.states, self.controls], [derivative]
         )
 
 
-def attitude_state(state):
+def attitude_state(state, bank_lag=False):
     """Approximate coordinated bank and zero-angle-of-attack pitch for payload IO."""
-    return ca.vertcat(state[:3], ca.atan(state[6]*state[3]/9.81),
-                      ca.asin(state[4]/state[6]), state[5], state[6])
+    bank = state[3] if bank_lag else ca.atan(state[6]*state[3]/9.81)
+    heading = state[5]+state[7] if bank_lag else state[5]
+    return ca.vertcat(state[:3], bank, ca.asin(state[4]/state[6]), heading, state[6])
 
 
 class NavigationProblem(DirectionalProblem):
@@ -126,7 +154,7 @@ class NavigationProblem(DirectionalProblem):
         super().__init__(params, model, target_exclusion)
 
     def _parameter_length(self):
-        return 17  # measured state, target state, previous navigation command
+        return 2*self.casadi_model.n_states+3  # measured state, target, previous command
 
     def solve(self, x0, xF, u0, p=None, *, initial_guess=None):
         if p is None:
@@ -137,8 +165,9 @@ class NavigationProblem(DirectionalProblem):
         from .payload_objective import PayloadCostConfig, payload_terms
         c = self.config
         w = PayloadCostConfig(**(c.objective_weights or {}))
-        goal = self.P[7:14]
-        previous = self.P[14:17]
+        n = self.casadi_model.n_states
+        goal = self.P[n:2*n]
+        previous = self.P[2*n:2*n+3]
         total = 0
         for k in range(self.N):
             u = self.U[:, k]
@@ -153,7 +182,7 @@ class NavigationProblem(DirectionalProblem):
             previous = u
             if self.camera is not None and c.objective_mode == "range_boresight":
                 distance, boresight, violation = payload_terms(
-                    attitude_state(self.X[:, k+1]), goal[:3]+self.camera.offset, self.camera
+                    attitude_state(self.X[:, k+1], c.bank_lag), goal[:3]+self.camera.offset, self.camera
                 )
                 total += (w.range_weight * distance
                           + w.boresight_weight * boresight
@@ -168,7 +197,7 @@ class NavigationController(DirectionalController):
         self.model = NavigationModel(config)
         from .camera import CameraConfig, TargetExclusionConfig
         self.problem = NavigationProblem(
-            MPCParams(Q=np.eye(7), R=np.eye(3), N=config.horizon, dt=config.dt_s),
+            MPCParams(Q=np.eye(self.model.n_states), R=np.eye(3), N=config.horizon, dt=config.dt_s),
             self.model, config,
             CameraConfig(**config.camera) if config.camera is not None else None,
             TargetExclusionConfig(**config.target_exclusion) if config.target_exclusion is not None else None)
