@@ -15,6 +15,41 @@ from ros_mpc.PlaneOptControl import PlaneOptControl
 
 
 class ControllerTests(unittest.TestCase):
+    def test_state_margin_accepts_measured_overshoot_without_widening_controls(self):
+        margin = np.deg2rad(5.)
+        config = DirectionalConfig(roll_state_margin_rad=margin,
+                                   pitch_state_margin_rad=margin, solver_budget_s=1.)
+        controller = DirectionalController(config)
+        legacy = build_model(DirectionalConfig())
+        self.assertEqual(controller.model.control_limits, legacy.control_limits)
+        self.assertAlmostEqual(controller.model.state_limits['phi']['max'], np.deg2rad(50.))
+        self.assertAlmostEqual(controller.model.state_limits['theta']['max'], np.deg2rad(20.))
+        # Reproduce the measured attitude peaks; altitude is isolated here.
+        state = [0., 0., 100., .84629917, .30965468, 0., 23.]
+        target = [50., 0., 100., 0., 0., 0., 23.]
+        controls = [state[3], -state[4], 0., 23.]
+        with self.assertRaisesRegex(ValueError, 'envelope: phi='):
+            DirectionalController(DirectionalConfig()).solve(state, target, controls)
+        result = controller.solve(state, target, controls)
+        self.assertIn(result['solver_status'], ('Solve_Succeeded', 'Solved_To_Acceptable_Level'))
+        for name, limits in controller.model.control_limits.items():
+            values = np.asarray(result['solution']['controls'][name])
+            self.assertTrue(np.all(values >= limits['min']-1e-6))
+            self.assertTrue(np.all(values <= limits['max']+1e-6))
+        for index, value, name in ((3, np.deg2rad(50.01), 'phi'),
+                                   (4, -np.deg2rad(20.01), 'theta'), (2, 49., 'z'),
+                                   (6, 18.625822, 'v')):
+            bad = state.copy()
+            bad[index] = value
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'envelope: '+name+'='):
+                controller.solve(bad, target, controls)
+
+    def test_state_margins_reject_invalid_values(self):
+        for name in ('roll_state_margin_rad', 'pitch_state_margin_rad'):
+            for value in (-.01, float('nan'), float('inf'), np.pi/2):
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                    DirectionalConfig(**{name: value})
+
     def test_time_constants_preserve_default_model_derivatives(self):
         from ros_mpc.models.MathModel import PlaneKinematicModel
         config = DirectionalConfig()

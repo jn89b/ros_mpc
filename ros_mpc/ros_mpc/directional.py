@@ -29,6 +29,8 @@ class DirectionalConfig:
     max_roll_rad: float = pi / 4
     max_pitch_rad: float = pi / 12
     max_pitch_control_rad: float = pi / 18
+    roll_state_margin_rad: float = 0.0
+    pitch_state_margin_rad: float = 0.0
     solver_budget_s: float = 0.04
     camera: dict | None = None
     target_exclusion: dict | None = None
@@ -86,6 +88,11 @@ class DirectionalConfig:
             or self.minimum_speed_mps >= self.maximum_speed_mps
         ):
             raise ValueError("MPC lower limits must be below upper limits")
+        if min(self.roll_state_margin_rad, self.pitch_state_margin_rad) < 0:
+            raise ValueError("MPC attitude state margins must be nonnegative")
+        if max(self.max_roll_rad + self.roll_state_margin_rad,
+               self.max_pitch_rad + self.pitch_state_margin_rad) >= pi / 2:
+            raise ValueError("MPC attitude state envelope must be below pi/2")
         if (
             max(self.max_roll_rad, self.max_pitch_rad, self.max_pitch_control_rad)
             >= pi / 2
@@ -179,8 +186,10 @@ def build_model(config: DirectionalConfig) -> PlaneKinematicModel:
             "x": {"min": -np.inf, "max": np.inf},
             "y": {"min": -np.inf, "max": np.inf},
             "z": {"min": config.minimum_altitude_m, "max": config.maximum_altitude_m},
-            "phi": {"min": -config.max_roll_rad, "max": config.max_roll_rad},
-            "theta": {"min": -config.max_pitch_rad, "max": config.max_pitch_rad},
+            "phi": {"min": -(config.max_roll_rad + config.roll_state_margin_rad),
+                    "max": config.max_roll_rad + config.roll_state_margin_rad},
+            "theta": {"min": -(config.max_pitch_rad + config.pitch_state_margin_rad),
+                      "max": config.max_pitch_rad + config.pitch_state_margin_rad},
             "psi": {"min": -pi, "max": pi},
             "v": {"min": config.minimum_speed_mps, "max": config.maximum_speed_mps},
         }
@@ -288,9 +297,11 @@ class DirectionalController:
         for value, size in zip(arrays, (7, 7, 4)):
             if value.shape != (size,) or not np.isfinite(value).all():
                 raise ValueError("MPC requires finite state[7], target[7], control[4]")
-        for i, limits in enumerate(self.model.state_limits.values()):
+        for i, (name, limits) in enumerate(self.model.state_limits.items()):
             if not limits["min"] <= arrays[0][i] <= limits["max"]:
-                raise ValueError("measured state outside MPC model envelope")
+                raise ValueError(
+                    f"measured state outside MPC model envelope: {name}={arrays[0][i]:.9g}, "
+                    f"allowed [{limits['min']:.9g}, {limits['max']:.9g}]")
         start = monotonic()
         guess, seed_mode = self._initial_guess(*arrays, start)
         raw = self.problem.solve(*arrays, initial_guess=guess)
