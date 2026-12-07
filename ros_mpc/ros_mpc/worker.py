@@ -13,6 +13,13 @@ from time import monotonic
 def _controller_factory(config):
     from .directional import DirectionalConfig, DirectionalController
 
+    config = dict(config)
+    kind = config.pop("controller_kind", "directional")
+    if kind == "navigation":
+        from .navigation import NavigationConfig, NavigationController
+        return NavigationController(NavigationConfig(**config))
+    if kind != "directional":
+        raise ValueError("controller_kind must be directional or navigation")
     return DirectionalController(DirectionalConfig(**config))
 
 

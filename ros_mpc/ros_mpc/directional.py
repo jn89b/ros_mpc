@@ -294,9 +294,10 @@ class DirectionalController:
 
     def _solve(self, state, target, previous_control):
         arrays = [np.asarray(v, dtype=float) for v in (state, target, previous_control)]
-        for value, size in zip(arrays, (7, 7, 4)):
+        for value, size in zip(arrays, (self.model.n_states, self.model.n_states, self.model.n_controls)):
             if value.shape != (size,) or not np.isfinite(value).all():
-                raise ValueError("MPC requires finite state[7], target[7], control[4]")
+                raise ValueError(f"MPC requires finite state[{self.model.n_states}], "
+                                 f"target[{self.model.n_states}], control[{self.model.n_controls}]")
         for i, (name, limits) in enumerate(self.model.state_limits.items()):
             if not limits["min"] <= arrays[0][i] <= limits["max"]:
                 raise ValueError(

@@ -1,0 +1,140 @@
+# Navigation command model audit
+
+The opt-in `ros_mpc.navigation.NavigationController` optimizes navigation
+setpoints, not attitude or throttle. `worker._controller_factory` accepts
+`controller_kind: navigation`; omitted or `directional` retains the existing
+controller. No OptiTraj changes were required. The common solver validation now
+checks the model's declared dimensions instead of hardcoding four controls.
+
+## Interface and dynamics
+
+State and target vectors contain seven values:
+`[east_m, north_m, up_m, turn_rate_rad_s, climb_rate_mps, direction_enu_rad, airspeed_mps]`.
+Controls contain three values: `[direction_enu_rad, altitude_m, airspeed_mps]`.
+The solution keys are `x,y,z,turn_rate,climb_rate,psi,v` and
+`direction_cmd,altitude_cmd,airspeed_cmd`. State, target and command altitude
+must use the same origin and bounds. The integration adapter owns conversions.
+
+The external command is course over ground. This model assumes zero wind and
+coordinated flight, equating course with heading and airspeed with flight-path
+speed. It cannot model crab angle, sideslip, wind drift, angle of attack, stall,
+or TECS energy sharing between climb and airspeed. These assumptions require
+validation before flight use.
+
+The wrapped direction error divided by `direction_time_constant_s` requests a
+bounded turn rate. Turn rate tracks it through `turn_rate_time_constant_s`.
+Altitude error divided by `altitude_time_constant_s` requests bounded climb rate;
+climb rate tracks it through `climb_time_constant_s`. Airspeed follows
+`navigation_speed_time_constant_s` with bounded acceleration. All rate requests and the acceleration request use the smooth bounded limiter
+`limit*tanh(request/limit)`. Its small-signal gain is one; at larger requests it
+approaches the limit. This avoids hard-clip zero-gradient plateaus in the NLP.
+All lags are integrated by RK4. Direction states remain unwrapped across the +/-pi seam;
+command bounds are [-pi,pi] and angular costs/errors use atan2(sin,cos).
+There remains a nondifferentiable antipodal seam at an exact pi error.
+
+Provisional defaults are direction 2 s, turn-rate .5 s, altitude 5 s, climb 1 s,
+airspeed 2 s; maximum turn rate .25 rad/s, climb 3 m/s, acceleration 2 m/s².
+These values are hypotheses, not fitted responses. Every new constant must be
+finite and positive; time constants must exceed dt/2.785 for RK4 stability.
+The inherited legacy roll/pitch/speed lag settings are accepted for configuration
+compatibility but do not configure navigation dynamics.
+
+## Attitude, payload and constraints
+
+Payload geometry receives predicted bank `atan(airspeed*turn_rate/g)` and pitch
+`asin(climb_rate/airspeed)`. They are coordinated-turn and zero-angle-of-attack
+estimates, not independently controlled or measured attitude predictions.
+Turn and climb limits are conservatively reduced using maximum speed and roll
+limit, and minimum speed and pitch limit. Actual measured rates outside that
+model envelope are rejected, never clipped. Envelope margins from the attitude
+controller do not enlarge navigation rate bounds.
+
+The additive tracking and range/boresight objectives retain independent payload
+range, 1-cos(boresight), and soft range violations. Existing fixed payload geometry
+and finite-cylinder solid-distance constraints are reused, including inter-knot
+speed padding. The 0–10 m desired payload range and pole radius 1 m, height 60 m,
+aircraft radius 3 m plus clearance 3 m are independently configurable; they do not
+guarantee that 0–10 m is achievable. Default historical camera and pole offsets
+remain unchanged: configure both explicitly for a common physical target.
+Visibility remains a separately evaluated quantity, not implied by range cost.
+
+## Solver and lifecycle
+
+The first slew penalty uses the caller-supplied previous navigation command,
+passed through three additional optimizer parameters. Primal rollout and elapsed-time shifted warm starts, failure reset, changed-target
+reset, solver status checks, finite values and constraint/bound residual checks
+are inherited. The persistent worker retains one request in flight, generation
+reset and deadline rejection. Default deadline stays 50 ms; 100 ms remains opt-in.
+A solver budget is not an end-to-end deadline guarantee. Solver failure never
+produces a command. The controller has no ROS or vehicle IO.
+
+## Validation
+
+Ran the entire `ros_mpc/scripts/check_mpc.py` suite in the existing
+`mide-mpc:attitude-bounds` image with the workspace mounted and Python entrypoint:
+50 tests passed. New checks cover finite lag, angular seam crossing, acceleration
+and predicted-attitude envelopes, invalid constants, measured-rate rejection,
+real tracking solves, shifted seed and reset, worker factory dispatch, and a
+real payload/finite-pole solve. Existing tests exercise invalid candidates,
+solver-failure resets and worker deadline/generation behavior.
+
+The payload solve uses explicit target offsets and small .01 payload weights
+with a .5 s solver budget to establish API/constraint feasibility. An initial
+historical-offset target with the default payload configuration exceeded the
+iteration limit and was rejected. Neither fixture establishes a flight tuning
+or a production deadline. No simulator or aircraft was started, no command was
+sent, no ARM64 validation or response fitting was performed.
+
+A further diagnostic used default payload weights, horizon 15, solver budget 1 s,
+start `[0,0,125,0,0,0,25]`, goal `[100,275,125,0,0,0,25]`, previous command
+`[0,125,25]` and matching payload/pole offsets `[8.5,-275,0]`. It exceeded
+the 150 iteration limit and was rejected. No weights or scaling were changed
+to make this case pass; this failure occurred with the initial hard-clip limiter. The exact study fixture
+below verifies convergence after the smooth-limiter correction, without changing
+objective weights or scales.
+
+The exact study fixture uses state `[0,0,60,0,0,pi/2,23]`, goal
+`[0,400,60,0,0,pi/2,23]`, prior command `[pi/2,60,23]`, matching target offsets
+`[8.5,-275,0]`, range 0–10 m, and the requested pole/aircraft/clearance dimensions.
+It also initially exceeded 150 iterations with hard clipping. After replacing
+only the dynamic limiter with tanh, default weights solved in 15 iterations,
+0.0212 s in one diagnostic run with 1 s budget. A regression test verifies
+solver success and every predicted knot's padded finite-pole clearance. This
+single timing is not a deadline benchmark. Real spawned-worker navigation
+selection, three-control request/JSONL trace, and reset also pass.
+
+## Equations and adapter review fixes
+
+For `S(a,L)=L*tanh(a/L)` and wrapped angular error `W(a)=atan2(sin(a),cos(a))`:
+
+```text
+r_request = S(W(course_command-course)/tau_direction, turn_limit)
+r_dot = (r_request-r)/tau_turn_rate
+course_dot = r
+climb_request = S((altitude_command-up)/tau_altitude, climb_limit)
+climb_dot = (climb_request-climb)/tau_climb
+up_dot = climb
+airspeed_dot = S((airspeed_command-airspeed)/tau_speed, acceleration_limit)
+horizontal_speed = sqrt(airspeed²-climb²)
+east_dot = horizontal_speed*cos(course)
+north_dot = horizontal_speed*sin(course)
+```
+
+The guidance adapter now checks the same measured speed, altitude, turn-rate and
+climb-rate envelope synchronously, so a previous fresh solution cannot mask a
+new out-of-envelope measurement. The local-to-relative-home altitude translation
+persists across ordinary resets and input loss. An origin change greater than
+0.5 m rejects that route persistently, even after reset; a new trajectory ID is
+required to establish a new translation.
+
+To prevent moving pursuit headings from invalidating every warm target, the MPC
+goal direction uses an explicit route point course when present, otherwise the
+fixed preceding segment bearing. For the first point without a predecessor it
+latches the initial guidance bearing. Route progress still changes the target
+index and resets the worker. Baseline fallback retains its normal guidance law.
+
+The focused adapter suites passed 12 navigation and 14 existing directional MPC
+strategy tests in a network-disabled container. Regressions cover sticky datum
+rejection, loss-of-input reset, replacement route, measured envelope rejection
+with an otherwise fresh result, fixed direction targets and explicit point
+course. These checks supplement the 50 solver/package tests above.

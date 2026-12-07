@@ -71,3 +71,36 @@ lag integration. Guidance forwards the startup/read-only parameters
 `mpc_speed_time_constant_s`. These configure the existing model expressions;
 measure aircraft response separately before selecting calibrated values. See the
 root `docs/mpc-time-constant-config.md` for the API and regression audit.
+
+## Experimental navigation command controller
+
+`ros_mpc.navigation.NavigationController` uses course/direction, altitude and
+speed setpoints with provisional finite closed-loop response and turn/climb/
+acceleration limits. The worker selects it with `controller_kind: navigation`;
+the default remains `directional`. It assumes zero wind and coordinated flight,
+with approximate predicted bank/pitch for payload geometry. Measured turn/climb
+rates outside the envelope fail explicitly. See
+[the interface, assumptions and validation audit](docs/navigation-command-audit.md)
+before using this opt-in model. No constants have been fitted to an aircraft.
+
+Minimal ROS-independent usage (requires NumPy, CasADi and sibling OptiTraj):
+
+```python
+from math import pi
+from ros_mpc.navigation import NavigationConfig, NavigationController
+
+controller = NavigationController(NavigationConfig(objective_mode="tracking"))
+result = controller.solve(
+    [0, 0, 60, 0, 0, pi/2, 23],       # E,N,up,turn rate,climb rate,course,airspeed
+    [0, 400, 60, 0, 0, pi/2, 23],     # goal in the same altitude datum
+    [pi/2, 60, 23],                    # previous course,altitude,airspeed command
+)
+commands = result["solution"]["controls"]  # direction_cmd, altitude_cmd, airspeed_cmd
+```
+
+The optimizer parameter vector is `[state7, target7, previous_control3]` (P17).
+Only the navigation problem extends parameters; OptiTraj remains unchanged.
+The first slew cost uses the supplied previous command. Primal controls have
+shape `(3, horizon)` and reuse the existing time-shifted rollout/reset lifecycle.
+The caller must still enforce freshness, authority and result rejection before
+using any command. For interval `k`, use `floor(age/dt)` without extrapolation.
