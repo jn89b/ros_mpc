@@ -202,3 +202,10 @@ Navigation supports startup-only `navigation_dwell_integration` (ROS parameter
 chord. It includes the forward sensor offset and leaves other costs and constraints
 unchanged. This is objective quadrature, not a change to the dynamics integrator.
 Traces record the selection; historical traces without it use endpoint scoring.
+
+Navigation also supports startup-only `navigation_dwell_mode` (ROS parameter
+`mpc_navigation_dwell_mode`): `range` preserves historical dwell; opt-in
+`range_fov` rewards the existing smooth joint range/rectangular-frustum visibility.
+It uses the configured fixed payload elevation and the selected endpoint or
+four-midpoint quadrature. Hard measured visibility remains separate from this
+smooth surrogate. See the workspace tilted-payload study for validation/results.

@@ -4,10 +4,39 @@ import casadi as ca
 import numpy as np
 from ros_mpc.camera import CameraConfig, geometry
 from ros_mpc.navigation import (NavigationConfig, payload_origin,
-                               midpoint_range_occupancy, range_occupancy)
+                               midpoint_range_occupancy, range_occupancy, midpoint_visible_occupancy)
 
 
 class DwellIntegrationTests(unittest.TestCase):
+    def test_joint_mode_and_tilted_payload_gate(self):
+        self.assertEqual(NavigationConfig().navigation_dwell_mode, 'range')
+        self.assertEqual(NavigationConfig(navigation_dwell_mode='range_fov').navigation_dwell_mode, 'range_fov')
+        for value in ('fov', '', None, float('nan')):
+            with self.assertRaises(ValueError):
+                NavigationConfig(navigation_dwell_mode=value)
+        camera = CameraConfig(elevation_deg=-45., maximum_range_m=10.)
+        state = ca.DM([0,0,60,0,0,0,23])
+        aligned = ca.DM([5.01,0,55.])
+        forward = ca.DM([7.01,0,60.])
+        behind = ca.DM([-5.,0,55.])
+        outside = ca.DM([15.01,0,45.])
+        reward = lambda target: float(midpoint_visible_occupancy(state,state,target,camera))
+        self.assertGreater(reward(aligned), .99)
+        for target in (forward, behind, outside):
+            self.assertLess(reward(target), .01)
+        self.assertAlmostEqual(reward(aligned), float(geometry(state,aligned,camera)[1]))
+
+    def test_joint_midpoint_heading_wrap_and_nose_offset(self):
+        camera = CameraConfig(elevation_deg=-45., offset_forward_m=.7, maximum_range_m=10.)
+        start = ca.DM([0,0,60,.1,.05,np.pi-.03,23])
+        end = ca.DM([-.2,0,60,.15,.1,-np.pi+.03,23])
+        target = ca.DM([-5,0,55])
+        value = float(midpoint_visible_occupancy(start,end,target,camera))
+        self.assertGreater(value,.9)
+        end[5] += 2*np.pi
+        self.assertAlmostEqual(value, float(midpoint_visible_occupancy(start,end,target,camera)), places=12)
+        self.assertAlmostEqual(value, float(midpoint_visible_occupancy(end,start,target,camera)), places=12)
+
     def test_configuration_defaults_and_invalid_values(self):
         self.assertEqual(NavigationConfig().navigation_dwell_integration, 'endpoint')
         self.assertEqual(NavigationConfig(navigation_dwell_integration='midpoint4').navigation_dwell_integration,

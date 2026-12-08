@@ -11,6 +11,7 @@ from optitraj import CasadiModel
 from optitraj.utils.data_container import MPCParams
 
 from .directional import DirectionalConfig, DirectionalController, DirectionalProblem
+from .camera import geometry
 
 
 def angle_error(command, direction):
@@ -36,6 +37,24 @@ def midpoint_range_occupancy(start, end, target, maximum_range):
     return sum(range_occupancy(ca.sumsqr(target-(start+fraction*(end-start)))+1e-8,
                                maximum_range)
                for fraction in (.125, .375, .625, .875)) / 4
+
+
+def midpoint_visible_occupancy(start_state, end_state, target, camera):
+    """Joint range/frustum score along the origin chord and shortest Euler arcs.
+
+    Attitudes stay within the model's modest bank/pitch envelope. This is
+    quadrature between prediction knots, not additional dynamic integration.
+    """
+    start = payload_origin(start_state, camera.offset_forward_m)
+    end = payload_origin(end_state, camera.offset_forward_m)
+    score = 0.
+    for fraction in (.125, .375, .625, .875):
+        angles = start_state[3:6] + fraction*angle_error(end_state[3:6], start_state[3:6])
+        state = ca.vertcat(start+fraction*(end-start), angles, start_state[6])
+        # geometry() adds the nose offset; position here is the aircraft origin.
+        state[:3] -= payload_origin(state, camera.offset_forward_m)-state[:3]
+        score += geometry(state, target, camera)[1]
+    return score/4
 
 
 def flythrough_payload_active(measured_position, target, route_course, maximum_range):
@@ -102,6 +121,7 @@ class NavigationConfig(DirectionalConfig):
     navigation_payload_flythrough: bool = False
     navigation_dwell_weight: float = 0.0
     navigation_dwell_integration: str = "endpoint"
+    navigation_dwell_mode: str = "range"
     navigation_cruise_speed_weight: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
@@ -124,6 +144,8 @@ class NavigationConfig(DirectionalConfig):
         super().__post_init__()
         if self.navigation_dwell_integration not in ("endpoint", "midpoint4"):
             raise ValueError("navigation_dwell_integration must be endpoint or midpoint4")
+        if self.navigation_dwell_mode not in ("range", "range_fov"):
+            raise ValueError("navigation_dwell_mode must be range or range_fov")
         if not isfinite(self.navigation_dwell_weight) or self.navigation_dwell_weight < 0:
             raise ValueError('navigation_dwell_weight must be finite and nonnegative')
         if (self.navigation_payload_flythrough or self.navigation_dwell_weight > 0) and (
@@ -402,7 +424,7 @@ class NavigationProblem(DirectionalProblem):
                 distance, boresight, violation = payload_terms(
                     attitude_state(self.X[:, k+1], c.bank_lag), goal[:3]+self.camera.offset, self.camera
                 )
-                # Reward predicted time in range; FOV is measured separately.
+                # Historical range-only reward remains the default.
                 dwell = range_occupancy(distance*self.camera.maximum_range_m**2,
                                         self.camera.maximum_range_m)
                 if c.navigation_dwell_integration == 'midpoint4':
@@ -412,6 +434,13 @@ class NavigationProblem(DirectionalProblem):
                                          self.camera.offset_forward_m)
                     dwell = midpoint_range_occupancy(start, end, goal[:3]+self.camera.offset,
                                                      self.camera.maximum_range_m)
+                if c.navigation_dwell_mode == 'range_fov':
+                    target = goal[:3]+self.camera.offset
+                    dwell = geometry(attitude_state(self.X[:, k+1], c.bank_lag), target, self.camera)[1]
+                    if c.navigation_dwell_integration == 'midpoint4':
+                        dwell = midpoint_visible_occupancy(
+                            attitude_state(self.X[:, k], c.bank_lag),
+                            attitude_state(self.X[:, k+1], c.bank_lag), target, self.camera)
                 total += payload_active * (w.range_weight * distance
                           + w.boresight_weight * boresight
                           + w.range_violation_weight * violation
