@@ -209,3 +209,19 @@ Navigation also supports startup-only `navigation_dwell_mode` (ROS parameter
 It uses the configured fixed payload elevation and the selected endpoint or
 four-midpoint quadrature. Hard measured visibility remains separate from this
 smooth surrogate. See the workspace tilted-payload study for validation/results.
+
+### Optional usable-view alignment reward
+
+Startup-only `navigation_alignment_weight` (ROS prefix `mpc_`) defaults to zero.
+It subtracts `weight * smooth_visibility * exp(-(1-cos(beta))/(1-cos(reference)))`
+from each payload stage cost, using the selected endpoint or midpoint4 quadrature.
+`navigation_alignment_reference_deg` defaults to 10 degrees, the angular 1/e
+width, separate from hard FOV and reporting tolerances. This adds to existing
+dwell, rather than rewarding alignment outside usable range.
+
+`navigation_payload_pitch_bias_deg` defaults to zero; a finite correction within
+±15 degrees affects the predicted body pitch used by payload geometry only.
+It changes neither aircraft dynamics/collision constraints nor the physical mount
+or truth-based metrics. This constant is an approximation, not a fitted attitude
+model. All new fields are recorded in solver traces; historical missing fields
+mean zero reward, 10-degree width and zero correction. Existing defaults remain.

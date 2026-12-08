@@ -39,7 +39,15 @@ def midpoint_range_occupancy(start, end, target, maximum_range):
                for fraction in (.125, .375, .625, .875)) / 4
 
 
-def midpoint_visible_occupancy(start_state, end_state, target, camera):
+def visible_alignment_score(state, target, camera, reference_deg):
+    """Soft usable-view score times an angular kernel; 1/e at the reference."""
+    margins, visibility, distance = geometry(state, target, camera)
+    cosine_error = 1-margins[0]/distance
+    scale = 2*np.sin(np.radians(reference_deg)/2)**2
+    return visibility*ca.exp(-cosine_error/scale)
+
+
+def midpoint_visible_occupancy(start_state, end_state, target, camera, alignment_reference_deg=None):
     """Joint range/frustum score along the origin chord and shortest Euler arcs.
 
     Attitudes stay within the model's modest bank/pitch envelope. This is
@@ -53,7 +61,8 @@ def midpoint_visible_occupancy(start_state, end_state, target, camera):
         state = ca.vertcat(start+fraction*(end-start), angles, start_state[6])
         # geometry() adds the nose offset; position here is the aircraft origin.
         state[:3] -= payload_origin(state, camera.offset_forward_m)-state[:3]
-        score += geometry(state, target, camera)[1]
+        score += (geometry(state, target, camera)[1] if alignment_reference_deg is None else
+                  visible_alignment_score(state, target, camera, alignment_reference_deg))
     return score/4
 
 
@@ -122,6 +131,9 @@ class NavigationConfig(DirectionalConfig):
     navigation_dwell_weight: float = 0.0
     navigation_dwell_integration: str = "endpoint"
     navigation_dwell_mode: str = "range"
+    navigation_alignment_weight: float = 0.0
+    navigation_alignment_reference_deg: float = 10.0
+    navigation_payload_pitch_bias_deg: float = 0.0
     navigation_cruise_speed_weight: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
@@ -148,7 +160,19 @@ class NavigationConfig(DirectionalConfig):
             raise ValueError("navigation_dwell_mode must be range or range_fov")
         if not isfinite(self.navigation_dwell_weight) or self.navigation_dwell_weight < 0:
             raise ValueError('navigation_dwell_weight must be finite and nonnegative')
-        if (self.navigation_payload_flythrough or self.navigation_dwell_weight > 0) and (
+        if (not isfinite(self.navigation_alignment_weight) or self.navigation_alignment_weight < 0
+                or isinstance(self.navigation_alignment_weight, bool)):
+            raise ValueError('navigation_alignment_weight must be finite and nonnegative')
+        if (not isfinite(self.navigation_alignment_reference_deg)
+                or not 0 < self.navigation_alignment_reference_deg < 180
+                or isinstance(self.navigation_alignment_reference_deg, bool)):
+            raise ValueError('navigation_alignment_reference_deg must be in (0, 180)')
+        if (not isfinite(self.navigation_payload_pitch_bias_deg)
+                or abs(self.navigation_payload_pitch_bias_deg) > 15
+                or isinstance(self.navigation_payload_pitch_bias_deg, bool)):
+            raise ValueError('navigation_payload_pitch_bias_deg must be finite and in [-15, 15]')
+        if (self.navigation_payload_flythrough or self.navigation_dwell_weight > 0
+                or self.navigation_alignment_weight > 0) and (
                 self.objective_mode != 'range_boresight' or self.camera is None):
             raise ValueError('payload flythrough/dwell requires a range_boresight payload')
         if self.navigation_guard_projection and (
@@ -270,11 +294,11 @@ class NavigationModel(CasadiModel):
         )
 
 
-def attitude_state(state, bank_lag=False):
-    """Approximate coordinated bank and zero-angle-of-attack pitch for payload IO."""
+def attitude_state(state, bank_lag=False, pitch_bias_rad=0.):
+    """Approximate coordinated bank; optional body-pitch bias affects payload IO only."""
     bank = state[3] if bank_lag else ca.atan(state[6]*state[3]/9.81)
     heading = state[5]+state[7] if bank_lag else state[5]
-    return ca.vertcat(state[:3], bank, ca.asin(state[4]/state[6]), heading, state[6])
+    return ca.vertcat(state[:3], bank, ca.asin(state[4]/state[6])+pitch_bias_rad, heading, state[6])
 
 
 def control_blocks(value, horizon):
@@ -422,29 +446,42 @@ class NavigationProblem(DirectionalProblem):
             previous = u
             if self.camera is not None and c.objective_mode == "range_boresight":
                 distance, boresight, violation = payload_terms(
-                    attitude_state(self.X[:, k+1], c.bank_lag), goal[:3]+self.camera.offset, self.camera
+                    attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), goal[:3]+self.camera.offset, self.camera
                 )
                 # Historical range-only reward remains the default.
                 dwell = range_occupancy(distance*self.camera.maximum_range_m**2,
                                         self.camera.maximum_range_m)
                 if c.navigation_dwell_integration == 'midpoint4':
-                    start = payload_origin(attitude_state(self.X[:, k], c.bank_lag),
+                    start = payload_origin(attitude_state(self.X[:, k], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)),
                                            self.camera.offset_forward_m)
-                    end = payload_origin(attitude_state(self.X[:, k+1], c.bank_lag),
+                    end = payload_origin(attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)),
                                          self.camera.offset_forward_m)
                     dwell = midpoint_range_occupancy(start, end, goal[:3]+self.camera.offset,
                                                      self.camera.maximum_range_m)
                 if c.navigation_dwell_mode == 'range_fov':
                     target = goal[:3]+self.camera.offset
-                    dwell = geometry(attitude_state(self.X[:, k+1], c.bank_lag), target, self.camera)[1]
+                    dwell = geometry(attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), target, self.camera)[1]
                     if c.navigation_dwell_integration == 'midpoint4':
                         dwell = midpoint_visible_occupancy(
-                            attitude_state(self.X[:, k], c.bank_lag),
-                            attitude_state(self.X[:, k+1], c.bank_lag), target, self.camera)
+                            attitude_state(self.X[:, k], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)),
+                            attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), target, self.camera)
+                alignment = 0.
+                if c.navigation_alignment_weight > 0:
+                    target = goal[:3]+self.camera.offset
+                    start_state = attitude_state(self.X[:, k], c.bank_lag,
+                                                 np.radians(c.navigation_payload_pitch_bias_deg))
+                    end_state = attitude_state(self.X[:, k+1], c.bank_lag,
+                                               np.radians(c.navigation_payload_pitch_bias_deg))
+                    alignment = visible_alignment_score(end_state, target, self.camera,
+                                                        c.navigation_alignment_reference_deg)
+                    if c.navigation_dwell_integration == 'midpoint4':
+                        alignment = midpoint_visible_occupancy(start_state, end_state, target,
+                            self.camera, c.navigation_alignment_reference_deg)
                 total += payload_active * (w.range_weight * distance
                           + w.boresight_weight * boresight
                           + w.range_violation_weight * violation
-                          - c.navigation_dwell_weight * dwell)
+                          - c.navigation_dwell_weight * dwell
+                          - c.navigation_alignment_weight * alignment)
         return total/self.N
 
 
