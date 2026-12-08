@@ -255,3 +255,17 @@ Fixture navigation-moving-rejection.json and the six-test moving suite verify
 rejection/reset and later recovery. The first diagnostic-label assertion expected
 the worker label instead of the direct controller label; corrected without runtime
 changes. Two complete pairs show a range/view tradeoff, not sustained following.
+
+## Moving-target speed matching (2026-12-08)
+
+Added optional `navigation_relative_velocity_weight`, finite/nonnegative and
+startup-only through guidance. Positive weights require moving-target mode.
+The stage term uses predicted ground velocity (including wind) minus the
+constant-velocity target, all three ENU components, divided by (1 m/s)^2.
+It adds no decision variables or constraints. Weight zero preserves prior
+objectives. Cruise and route preferences remain independent and may compete.
+
+Checks: squared error, wind compensation, vertical/lateral components, heading
+wrap, invalid/static configurations, and reduced predicted closing speed. Root
+study reconstructs the contribution independently from saved traces. The root
+study report records flight evidence and limitations; no improvement is assumed.

@@ -225,3 +225,14 @@ It changes neither aircraft dynamics/collision constraints nor the physical moun
 or truth-based metrics. This constant is an approximation, not a fitted attitude
 model. All new fields are recorded in solver traces; historical missing fields
 mean zero reward, 10-degree width and zero correction. Existing defaults remain.
+
+### Moving-target relative velocity weight
+
+Startup-only `navigation_relative_velocity_weight` (ROS prefix `mpc_`) defaults
+to zero. Positive finite weights require moving-target mode. Each prediction
+endpoint adds the squared ENU ground velocity difference from the target,
+normalized by (1 m/s)^2 and multiplied by this weight. The existing horizon mean,
+cruise preference, payload terms and constraints remain. Ground velocity includes
+estimated wind. Zero preserves static and previous moving-target objectives.
+The study CLI exposes `--navigation-relative-velocity-weight`; manifests and
+solver configuration traces retain its value for reconstruction and audits.

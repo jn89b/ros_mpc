@@ -18,6 +18,12 @@ def angle_error(command, direction):
     return ca.atan2(ca.sin(command-direction), ca.cos(command-direction))
 
 
+def relative_velocity_cost(state):
+    """Squared ENU ground-relative velocity, normalized by (1 m/s)^2."""
+    ground_velocity, _ = wind_kinematics(state)
+    return ca.sumsqr(ground_velocity-state[13:16])
+
+
 def range_occupancy(squared_range, maximum_range):
     """Smooth range-only dwell score; 0.5 at the optical boundary."""
     return .5 * (1 + ca.tanh((maximum_range**2-squared_range) / (0.2*maximum_range**2)))
@@ -146,6 +152,7 @@ class NavigationConfig(DirectionalConfig):
     navigation_alignment_reference_deg: float = 10.0
     navigation_payload_pitch_bias_deg: float = 0.0
     navigation_cruise_speed_weight: float = 0.0
+    navigation_relative_velocity_weight: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
     course_bank_gain: float = 0.8726646259971648  # 5000 centidegrees/radian
@@ -211,6 +218,11 @@ class NavigationConfig(DirectionalConfig):
         weight = self.navigation_cruise_speed_weight
         if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
             raise ValueError('navigation_cruise_speed_weight must be finite and nonnegative')
+        weight = self.navigation_relative_velocity_weight
+        if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
+            raise ValueError('navigation_relative_velocity_weight must be finite and nonnegative')
+        if weight > 0 and not self.navigation_moving_target:
+            raise ValueError('relative velocity cost requires moving target mode')
         if type(self.bank_lag) is not bool:
             raise ValueError('bank_lag must be boolean')
         if self.objective_mode == "legacy":
@@ -533,6 +545,8 @@ class NavigationProblem(DirectionalProblem):
                       + w.control_weight * ca.sumsqr(trim_error)
                       + w.slew_weight * ca.sumsqr(slew))
             previous = u
+            if c.navigation_relative_velocity_weight > 0:
+                total += c.navigation_relative_velocity_weight * relative_velocity_cost(self.X[:, k+1])
             if self.camera is not None and c.objective_mode == "range_boresight":
                 distance, boresight, violation = payload_terms(
                     attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), payload_target(k+1), self.camera

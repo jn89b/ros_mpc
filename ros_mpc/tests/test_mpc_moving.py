@@ -5,7 +5,7 @@ import unittest
 import casadi as ca
 import numpy as np
 from ros_mpc.navigation import (NavigationConfig, NavigationController, NavigationModel,
-    projected_sphere_distance_squared, midpoint_visible_occupancy, wind_kinematics)
+    projected_sphere_distance_squared, midpoint_visible_occupancy, wind_kinematics, relative_velocity_cost)
 from ros_mpc.camera import CameraConfig, geometry
 
 
@@ -18,6 +18,33 @@ def moving_config(**values):
 
 
 class MovingTargetTests(unittest.TestCase):
+    def test_relative_velocity_cost_uses_ground_speed_and_all_axes(self):
+        state=ca.DM([0,0,67,0,0,0,23,0,-3,0,20,0,60,20,0,0])
+        self.assertAlmostEqual(float(relative_velocity_cost(state)),0.,places=10)
+        state[8]=0.
+        self.assertAlmostEqual(float(relative_velocity_cost(state)),9.,places=10)
+        state[14]=4.;state[15]=2.
+        self.assertAlmostEqual(float(relative_velocity_cost(state)),29.,places=10)
+        state[5]=2*pi
+        self.assertAlmostEqual(float(relative_velocity_cost(state)),29.,places=10)
+
+    def test_relative_velocity_weight_validation_and_zero_compatibility(self):
+        for value in (-1.,float('nan'),float('inf'),True):
+            with self.assertRaises(ValueError):moving_config(navigation_relative_velocity_weight=value)
+        with self.assertRaisesRegex(ValueError,'moving target'):
+            NavigationConfig(navigation_relative_velocity_weight=1.)
+        self.assertEqual(NavigationConfig().navigation_relative_velocity_weight,0.)
+        self.assertEqual(moving_config().navigation_relative_velocity_weight,0.)
+
+    def test_relative_velocity_cost_reduces_predicted_closing_speed(self):
+        config=moving_config(navigation_cruise_speed_weight=.1)
+        state=[0,0,67,0,0,pi/2,23,0,0,0,0,60,60,0,20,0]
+        goal=[0,1000,67,0,0,pi/2,23]+[0]*9
+        old=NavigationController(config).solve(state,goal,[pi/2,67,23])
+        new=NavigationController(replace(config,navigation_relative_velocity_weight=1.)).solve(state,goal,[pi/2,67,23])
+        self.assertLess(new['solution']['states']['v'][-1],old['solution']['states']['v'][-1])
+        self.assertLess(new['solution']['controls']['airspeed_cmd'][0],old['solution']['controls']['airspeed_cmd'][0])
+
     def test_relative_collision_forecast_matches_analytic_solution(self):
         relative=ca.DM([0,-25,7])
         self.assertAlmostEqual(float(projected_sphere_distance_squared(relative,ca.DM([0,3,0]))),19**2+7**2)
