@@ -239,3 +239,12 @@ not evidence of physical wind capability. The estimator is refreshed per solve
 and held over the horizon; gust prediction, filtering and an EKF wind input are
 not implemented. All command, freshness and independent simulation-stop gates
 remain unchanged. See the root wind-model audit and flight comparison.
+
+## Moving virtual target (2026-12-08)
+
+Opt-in moving target requires the wind-aware model and spherical exclusion.
+Position and constant velocity are appended to the prediction state and eliminated
+analytically in the reduced solve. Midpoint objectives sample both moving payload
+and target; collision projection uses relative velocity. Historical static paths
+retain their behavior. Five moving-model tests and both objective reconstruction
+modes pass. No OptiTraj API change. Flight validation remains separate.

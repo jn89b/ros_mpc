@@ -91,6 +91,21 @@ class WindNavigationTests(unittest.TestCase):
         controller.reset()
         self.assertIsNone(controller._warm_controls)
 
+    def test_recorded_headwind_rejects_infeasible_initial_forecast(self):
+        import json
+        from pathlib import Path
+        data=json.loads((Path(__file__).parent/'fixtures/navigation-wind-rejection.json').read_text())
+        values=data['config'];values.pop('controller_kind');values['solver_budget_s']=1.
+        controller=NavigationController(NavigationConfig(**values))
+        request=data['request'];state=ca.DM(request['state'])
+        target=ca.DM(request['target'][:3])+controller.problem.camera.offset
+        distance=float(projected_pole_distance_lower_bound_squared(
+            state[:3],wind_kinematics(state)[0],target,1.,60.))
+        self.assertLess(distance,3.001**2)
+        with self.assertRaisesRegex(ValueError,'solver:'):
+            controller.solve(request['state'],request['target'],request['control'])
+        self.assertIsNone(controller._warm_controls)
+
     def test_invalid_estimate_and_configuration_reject(self):
         for flags in ({'navigation_wind_compensation':1},
                       {'navigation_wind_compensation':True},

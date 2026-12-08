@@ -66,6 +66,7 @@ if(BUILD_TESTING)
     tests/test_mpc_camera.py
     tests/test_mpc_payload_objective.py
     tests/test_mpc_wind.py
+    tests/test_mpc_moving.py
     tests/test_mpc_navigation.py
     tests/test_mpc_dwell.py
   )

@@ -1,0 +1,61 @@
+"""Moving-target prediction, relative clearance, quadrature and solver contracts."""
+from dataclasses import replace
+from math import pi
+import unittest
+import casadi as ca
+import numpy as np
+from ros_mpc.navigation import (NavigationConfig, NavigationController, NavigationModel,
+    projected_sphere_distance_squared, midpoint_visible_occupancy)
+from ros_mpc.camera import CameraConfig, geometry
+
+
+def moving_config(**values):
+    return NavigationConfig(bank_lag=True,navigation_wind_compensation=True,
+        navigation_moving_target=True,navigation_guard_projection=True,
+        navigation_reduce_heading_state=True,navigation_control_blocks='1,2,2',
+        target_exclusion={'geometry':'sphere','target_radius_m':1.,'aircraft_radius_m':3.,'clearance_margin_m':0.},
+        horizon=5,dt_s=.2,solver_budget_s=2.,**values)
+
+
+class MovingTargetTests(unittest.TestCase):
+    def test_relative_collision_forecast_matches_analytic_solution(self):
+        relative=ca.DM([0,-25,7])
+        self.assertAlmostEqual(float(projected_sphere_distance_squared(relative,ca.DM([0,3,0]))),19**2+7**2)
+        self.assertAlmostEqual(float(projected_sphere_distance_squared(relative,ca.DM([0,23,0]))),7**2)
+        self.assertAlmostEqual(float(projected_sphere_distance_squared(relative,ca.DM.zeros(3))),25**2+7**2)
+        self.assertLess(float(projected_sphere_distance_squared(ca.DM([0,-5,0]),ca.DM([0,3,0]))),4**2)
+
+    def test_target_and_aircraft_translation_preserves_visibility(self):
+        camera=CameraConfig(minimum_range_m=0.,maximum_range_m=10.,elevation_deg=-45.)
+        start=ca.DM([0,0,67,0,0,pi/2,20]);end=ca.DM([0,4,67,0,0,pi/2,20])
+        target=ca.DM([0,7,60]);future=target+ca.DM([0,4,0])
+        expected=float(geometry(start,target,camera)[1])
+        self.assertAlmostEqual(float(midpoint_visible_occupancy(start,end,target,camera,end_target=future)),expected,places=12)
+        self.assertNotAlmostEqual(float(midpoint_visible_occupancy(start,end,target,camera)),expected,places=4)
+
+    def test_constant_velocity_eliminated_and_warm_start_preserved(self):
+        c=moving_config();controller=NavigationController(c)
+        static=NavigationController(replace(c,navigation_moving_target=False,
+            target_exclusion={'geometry':'finite_cylinder','target_offset_east_m':1000.}))
+        self.assertEqual(len(controller.problem.solver.indices),len(static.problem.solver.indices))
+        state=[0,0,67,0,0,pi/2,23,0,0,0,0,25,60,0,20,0]
+        target=[0,1000,67,0,0,pi/2,23]+[0]*9
+        for north in (25.,27.):
+            state[11]=north
+            result=controller.solve(state,target,[pi/2,67,23])
+            np.testing.assert_allclose(result['solution']['states']['target_y'],north+20*.2*np.arange(6))
+            np.testing.assert_allclose(result['solution']['states']['target_vy'],20)
+        self.assertEqual(result['initial_guess_mode'],'shifted')
+
+    def test_initial_collision_is_rejected(self):
+        controller=NavigationController(moving_config())
+        with self.assertRaises(ValueError):
+            controller.solve([0,0,67,0,0,pi/2,23,0,0,0,0,2,67,0,20,0],
+                [0,1000,67,0,0,pi/2,23]+[0]*9,[pi/2,67,23])
+        self.assertIsNone(controller._warm_controls)
+
+    def test_invalid_profiles_rejected(self):
+        for values in ({'navigation_moving_target':1},{'navigation_moving_target':True}):
+            with self.assertRaises(ValueError):NavigationConfig(**values)
+        with self.assertRaisesRegex(ValueError,'flythrough'):
+            moving_config(navigation_payload_flythrough=True)

@@ -32,9 +32,10 @@ def payload_origin(state, offset_forward_m):
     return state[:3] + offset_forward_m*forward
 
 
-def midpoint_range_occupancy(start, end, target, maximum_range):
+def midpoint_range_occupancy(start, end, target, maximum_range, end_target=None):
     """Four-midpoint quadrature along a payload-origin chord, not aircraft dynamics."""
-    return sum(range_occupancy(ca.sumsqr(target-(start+fraction*(end-start)))+1e-8,
+    delta_target = 0. if end_target is None else end_target-target
+    return sum(range_occupancy(ca.sumsqr(target+fraction*delta_target-(start+fraction*(end-start)))+1e-8,
                                maximum_range)
                for fraction in (.125, .375, .625, .875)) / 4
 
@@ -47,7 +48,7 @@ def visible_alignment_score(state, target, camera, reference_deg):
     return visibility*ca.exp(-cosine_error/scale)
 
 
-def midpoint_visible_occupancy(start_state, end_state, target, camera, alignment_reference_deg=None):
+def midpoint_visible_occupancy(start_state, end_state, target, camera, alignment_reference_deg=None, end_target=None):
     """Joint range/frustum score along the origin chord and shortest Euler arcs.
 
     Attitudes stay within the model's modest bank/pitch envelope. This is
@@ -61,8 +62,9 @@ def midpoint_visible_occupancy(start_state, end_state, target, camera, alignment
         state = ca.vertcat(start+fraction*(end-start), angles, start_state[6])
         # geometry() adds the nose offset; position here is the aircraft origin.
         state[:3] -= payload_origin(state, camera.offset_forward_m)-state[:3]
-        score += (geometry(state, target, camera)[1] if alignment_reference_deg is None else
-                  visible_alignment_score(state, target, camera, alignment_reference_deg))
+        point = target if end_target is None else target+fraction*(end_target-target)
+        score += (geometry(state, point, camera)[1] if alignment_reference_deg is None else
+                  visible_alignment_score(state, point, camera, alignment_reference_deg))
     return score/4
 
 
@@ -104,6 +106,13 @@ def projected_pole_distance_lower_bound_squared(position, velocity, top, radius,
     return ca.fmax(axis_distance-radius,0.)**2
 
 
+def projected_sphere_distance_squared(relative_position, relative_velocity, horizon_s=2.):
+    """Closest squared center distance using relative motion, including target speed."""
+    t = ca.fmin(horizon_s,ca.fmax(0.,-ca.dot(relative_position,relative_velocity)/
+                               ca.fmax(ca.sumsqr(relative_velocity),1e-12)))
+    return ca.sumsqr(relative_position+t*relative_velocity)
+
+
 def navigation_segment_padding(config):
     """Bound model/chord deviation by max acceleration * dt²/8.
 
@@ -124,6 +133,7 @@ def navigation_segment_padding(config):
 @dataclass(frozen=True)
 class NavigationConfig(DirectionalConfig):
     objective_mode: str = "tracking"
+    navigation_moving_target: bool = False
     navigation_wind_compensation: bool = False
     navigation_reduce_heading_state: bool = False
     navigation_control_blocks: str = ""
@@ -150,6 +160,13 @@ class NavigationConfig(DirectionalConfig):
     maximum_acceleration_mps2: float = 2.0
 
     def __post_init__(self):
+        if type(self.navigation_moving_target) is not bool:
+            raise ValueError('navigation_moving_target must be boolean')
+        if self.navigation_moving_target and (not self.navigation_wind_compensation or
+                self.target_exclusion is None or self.target_exclusion.get('geometry') != 'sphere'):
+            raise ValueError('moving target requires wind compensation and sphere exclusion')
+        if self.navigation_moving_target and self.navigation_payload_flythrough:
+            raise ValueError('moving target following does not use flythrough exit')
         if type(self.navigation_wind_compensation) is not bool:
             raise ValueError('navigation_wind_compensation must be boolean')
         if self.navigation_wind_compensation and not self.bank_lag:
@@ -184,8 +201,8 @@ class NavigationConfig(DirectionalConfig):
             raise ValueError('payload flythrough/dwell requires a range_boresight payload')
         if self.navigation_guard_projection and (
                 self.target_exclusion is None or
-                self.target_exclusion.get('geometry') != 'finite_cylinder'):
-            raise ValueError('guard projection requires finite_cylinder target exclusion')
+                self.target_exclusion.get('geometry') != ('sphere' if self.navigation_moving_target else 'finite_cylinder')):
+            raise ValueError('guard projection requires finite_cylinder, or sphere for a moving target')
         if type(self.navigation_reduce_heading_state) is not bool:
             raise ValueError('navigation_reduce_heading_state must be boolean')
         if self.navigation_reduce_heading_state and not self.bank_lag:
@@ -249,6 +266,9 @@ class NavigationModel(CasadiModel):
             limit = c.minimum_speed_mps*np.cos(c.max_pitch_rad)-5.
             state_limits['wind_east'] = {'min': -limit, 'max': limit}
             state_limits['wind_north'] = {'min': -limit, 'max': limit}
+        if c.navigation_moving_target:
+            for name in ('target_x', 'target_y', 'target_z', 'target_vx', 'target_vy', 'target_vz'):
+                state_limits[name] = {'min': -np.inf, 'max': np.inf}
         self.set_state_limits(state_limits)
         self.set_control_limits({
             "direction_cmd": {"min": -pi, "max": pi},
@@ -257,7 +277,7 @@ class NavigationModel(CasadiModel):
         })
 
     def define_states(self):
-        self.n_states = 10 if self.config.navigation_wind_compensation else (8 if self.config.bank_lag else 7)
+        self.n_states = 16 if self.config.navigation_moving_target else (10 if self.config.navigation_wind_compensation else (8 if self.config.bank_lag else 7))
         self.states = ca.SX.sym("navigation_state", self.n_states)
 
     def define_controls(self):
@@ -313,6 +333,8 @@ class NavigationModel(CasadiModel):
             derivative = ca.vertcat(derivative, 0.)
         if c.navigation_wind_compensation:
             derivative = ca.vertcat(derivative, 0., 0.)
+        if c.navigation_moving_target:
+            derivative = ca.vertcat(derivative, self.states[13:16], 0., 0., 0.)
         self.function = ca.Function(
             "navigation_dynamics", [self.states, self.controls], [derivative]
         )
@@ -340,7 +362,7 @@ def attitude_state(state, bank_lag=False, pitch_bias_rad=0.):
     """Approximate coordinated bank; optional body-pitch bias affects payload IO only."""
     bank = state[3] if bank_lag else ca.atan(state[6]*state[3]/9.81)
     heading = state[5]+state[7] if bank_lag else state[5]
-    if state.shape[0] == 10:
+    if state.shape[0] >= 10:
         heading = wind_kinematics(state)[1]+state[7]
     return ca.vertcat(state[:3], bank, ca.asin(state[4]/state[6])+pitch_bias_rad, heading, state[6])
 
@@ -376,12 +398,18 @@ class ReducedNavigationSolver:
         starts = np.cumsum([0] + blocks[:-1]).tolist()
         reduce_heading = problem.config.navigation_reduce_heading_state
         frozen = ({7} if reduce_heading else set()) | ({8, 9} if problem.config.navigation_wind_compensation else set())
+        if problem.config.navigation_moving_target:
+            frozen |= set(range(10,16))
         self.indices = [i for i in range(state_count) if i % n not in frozen]
         self.indices += [state_count + 3*k + j for k in starts for j in range(3)]
         lookup = {full: reduced for reduced, full in enumerate(self.indices)}
         z = ca.MX.sym('reduced_navigation', len(self.indices))
-        expanded = [problem.P[i % n] if i % n in frozen else z[lookup[i]]
-                    for i in range(state_count)]
+        def expand_state(i):
+            component, knot = i % n, i // n
+            if problem.config.navigation_moving_target and 10 <= component < 13:
+                return problem.P[component]+knot*problem.dt*problem.P[component+3]
+            return problem.P[component] if component in frozen else z[lookup[i]]
+        expanded = [expand_state(i) for i in range(state_count)]
         for start, length in zip(starts, blocks):
             for _ in range(length):
                 expanded.extend(z[lookup[state_count + 3*start + j]] for j in range(3))
@@ -425,6 +453,12 @@ class NavigationProblem(DirectionalProblem):
             buffer = target_exclusion.aircraft_radius_m + target_exclusion.clearance_margin_m + .001
             segment_buffer = target_exclusion.aircraft_radius_m + target_exclusion.clearance_margin_m + navigation_segment_padding(config)
             for k in range(self.N):
+                if config.navigation_moving_target:
+                    relative = self.X[:3,k]-self.X[10:13,k]
+                    delta = self.X[:3,k+1]-self.X[10:13,k+1]-relative
+                    distance = projected_sphere_distance_squared(relative, delta, horizon_s=1.)
+                    self.g = ca.vertcat(self.g, distance-(segment_buffer+target_exclusion.target_radius_m)**2)
+                    continue
                 delta = self.X[:3,k+1]-self.X[:3,k]
                 distance = projected_pole_distance_lower_bound_squared(self.X[:3,k],delta,target,
                     target_exclusion.target_radius_m,target_exclusion.target_height_m,horizon_s=1.)
@@ -436,6 +470,10 @@ class NavigationProblem(DirectionalProblem):
                                       horizontal_speed*ca.sin(state[5]), state[4])
                 if config.navigation_wind_compensation:
                     velocity = wind_kinematics(state)[0]
+                if config.navigation_moving_target:
+                    distance = projected_sphere_distance_squared(state[:3]-state[10:13],velocity-state[13:16])
+                    self.g = ca.vertcat(self.g,distance-(buffer+target_exclusion.target_radius_m)**2)
+                    continue
                 residual = projected_pole_distance_lower_bound_squared(state[:3], velocity, target,
                     target_exclusion.target_radius_m, target_exclusion.target_height_m) - buffer**2
                 self.g = ca.vertcat(self.g, residual)
@@ -477,6 +515,8 @@ class NavigationProblem(DirectionalProblem):
         if c.navigation_payload_flythrough:
             payload_active = flythrough_payload_active(self.P[:3], goal[:3]+self.camera.offset,
                                                        goal[5], self.camera.maximum_range_m)
+        def payload_target(k):
+            return self.X[10:13,k] if c.navigation_moving_target else goal[:3]+self.camera.offset
         total = 0
         for k in range(self.N):
             u = self.U[:, k]
@@ -495,7 +535,7 @@ class NavigationProblem(DirectionalProblem):
             previous = u
             if self.camera is not None and c.objective_mode == "range_boresight":
                 distance, boresight, violation = payload_terms(
-                    attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), goal[:3]+self.camera.offset, self.camera
+                    attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), payload_target(k+1), self.camera
                 )
                 # Historical range-only reward remains the default.
                 dwell = range_occupancy(distance*self.camera.maximum_range_m**2,
@@ -505,18 +545,18 @@ class NavigationProblem(DirectionalProblem):
                                            self.camera.offset_forward_m)
                     end = payload_origin(attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)),
                                          self.camera.offset_forward_m)
-                    dwell = midpoint_range_occupancy(start, end, goal[:3]+self.camera.offset,
-                                                     self.camera.maximum_range_m)
+                    dwell = midpoint_range_occupancy(start, end, payload_target(k),
+                                                     self.camera.maximum_range_m, payload_target(k+1))
                 if c.navigation_dwell_mode == 'range_fov':
-                    target = goal[:3]+self.camera.offset
+                    target = payload_target(k+1)
                     dwell = geometry(attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), target, self.camera)[1]
                     if c.navigation_dwell_integration == 'midpoint4':
                         dwell = midpoint_visible_occupancy(
                             attitude_state(self.X[:, k], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)),
-                            attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), target, self.camera)
+                            attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), payload_target(k), self.camera, end_target=target)
                 alignment = 0.
                 if c.navigation_alignment_weight > 0:
-                    target = goal[:3]+self.camera.offset
+                    target = payload_target(k+1)
                     start_state = attitude_state(self.X[:, k], c.bank_lag,
                                                  np.radians(c.navigation_payload_pitch_bias_deg))
                     end_state = attitude_state(self.X[:, k+1], c.bank_lag,
@@ -524,8 +564,8 @@ class NavigationProblem(DirectionalProblem):
                     alignment = visible_alignment_score(end_state, target, self.camera,
                                                         c.navigation_alignment_reference_deg)
                     if c.navigation_dwell_integration == 'midpoint4':
-                        alignment = midpoint_visible_occupancy(start_state, end_state, target,
-                            self.camera, c.navigation_alignment_reference_deg)
+                        alignment = midpoint_visible_occupancy(start_state, end_state, payload_target(k),
+                            self.camera, c.navigation_alignment_reference_deg, end_target=target)
                 total += payload_active * (w.range_weight * distance
                           + w.boresight_weight * boresight
                           + w.range_violation_weight * violation
@@ -539,7 +579,7 @@ class NavigationController(DirectionalController):
         if self.config.navigation_wind_compensation:
             values = np.asarray(state, dtype=float)
             limit = self.config.minimum_speed_mps*np.cos(self.config.max_pitch_rad)-5.
-            if values.shape != (10,) or not np.isfinite(values).all() or np.linalg.norm(values[8:10]) > limit:
+            if values.shape != (self.model.n_states,) or not np.isfinite(values).all() or np.linalg.norm(values[8:10]) > limit:
                 raise ValueError('wind estimate exceeds all-course ground-speed envelope')
         return super()._solve(state, target, previous_control)
 
