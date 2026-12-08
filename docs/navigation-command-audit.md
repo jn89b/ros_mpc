@@ -206,3 +206,36 @@ are in the root navigation study. The source suite now has 73 passing tests;
 the final CMake run has 78 passing tests with zero errors/failures/skips,
 including the recorded-descent regression. The root study suite has 231 passing tests. No OptiTraj API change.
 Audit method: code inspection and automated checks, not independent review.
+
+## Optional horizontal wind compensation
+
+Startup-only `navigation_wind_compensation` (ROS `mpc_` prefix) defaults to false.
+It requires bank-lag navigation and finite-pole guard projection. The adapter
+estimates wind as measured horizontal ENU ground velocity minus horizontal
+true-airspeed velocity along measured yaw; horizontal airspeed is
+`sqrt(TAS^2 - measured_climb^2)`. This assumes zero vertical wind and sideslip.
+It consumes normal vehicle telemetry, never simulator truth. Sensor bias, time
+skew, vertical wind and sideslip can bias this instantaneous estimate.
+
+State `psi` remains ground course. For along-course wind `w_parallel` and crosswind
+`w_perp`, ground speed is `w_parallel + sqrt(Va_horizontal^2 - w_perp^2)`.
+Air heading is the direction of ground velocity minus wind. The bank response
+uses course-command error. Course rate includes both the coordinated air turn
+and the ground-course change caused by airspeed/climb acceleration in crosswind.
+Payload heading uses air heading plus the residual heading-offset state.
+Ground velocity also feeds the existing two-second pole projection.
+
+Two constant states, `wind_east` and `wind_north` (m/s, air moves TO), are appended
+to the request and trace. They are eliminated from the internal NLP at every
+knot, retaining the previous decision-variable count. Warm-start rollouts use the
+new estimate. `heading_offset` is zero from this estimator; historical traces
+retain its original yaw-minus-course meaning. Objective reconstruction reads the
+flag (missing means false) before selecting the state layout.
+
+Reject nonfinite or excessive wind estimates. The norm must be at most
+`minimum_speed*cos(max_pitch)-5`, ensuring at least 5 m/s forward ground speed
+at every modeled course and speed/climb bound. This is a model validity limit,
+not evidence of physical wind capability. The estimator is refreshed per solve
+and held over the horizon; gust prediction, filtering and an EKF wind input are
+not implemented. All command, freshness and independent simulation-stop gates
+remain unchanged. See the root wind-model audit and flight comparison.

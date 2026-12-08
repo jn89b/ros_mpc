@@ -1,4 +1,4 @@
-"""Experimental navigation-setpoint MPC; ENU, zero wind, positive climb/left turn.
+"""Experimental navigation-setpoint MPC; ENU, optional horizontal wind, positive climb/left turn.
 
 Response constants are hypotheses for offline study, not aircraft calibration.
 """
@@ -124,6 +124,7 @@ def navigation_segment_padding(config):
 @dataclass(frozen=True)
 class NavigationConfig(DirectionalConfig):
     objective_mode: str = "tracking"
+    navigation_wind_compensation: bool = False
     navigation_reduce_heading_state: bool = False
     navigation_control_blocks: str = ""
     navigation_guard_projection: bool = False
@@ -149,6 +150,12 @@ class NavigationConfig(DirectionalConfig):
     maximum_acceleration_mps2: float = 2.0
 
     def __post_init__(self):
+        if type(self.navigation_wind_compensation) is not bool:
+            raise ValueError('navigation_wind_compensation must be boolean')
+        if self.navigation_wind_compensation and not self.bank_lag:
+            raise ValueError('wind compensation requires bank_lag')
+        if self.navigation_wind_compensation and not self.navigation_guard_projection:
+            raise ValueError('wind compensation requires guard projection for swept clearance')
         if type(self.navigation_guard_projection) is not bool:
             raise ValueError('navigation_guard_projection must be boolean')
         if type(self.navigation_payload_flythrough) is not bool:
@@ -234,9 +241,14 @@ class NavigationModel(CasadiModel):
             "v": {"min": c.minimum_speed_mps, "max": c.maximum_speed_mps},
         }
         if c.bank_lag:
-            # Measured heading minus course is held over the short prediction.
-            # It is refreshed each solve, not interpreted as yaw/course-rate equality.
+            # Historical: measured heading minus course. With wind enabled:
+            # residual body heading minus wind-triangle air heading (zero from
+            # the no-sideslip estimator). Refreshed before each solve.
             state_limits['heading_offset'] = {'min': -pi, 'max': pi}
+        if c.navigation_wind_compensation:
+            limit = c.minimum_speed_mps*np.cos(c.max_pitch_rad)-5.
+            state_limits['wind_east'] = {'min': -limit, 'max': limit}
+            state_limits['wind_north'] = {'min': -limit, 'max': limit}
         self.set_state_limits(state_limits)
         self.set_control_limits({
             "direction_cmd": {"min": -pi, "max": pi},
@@ -245,7 +257,7 @@ class NavigationModel(CasadiModel):
         })
 
     def define_states(self):
-        self.n_states = 8 if self.config.bank_lag else 7
+        self.n_states = 10 if self.config.navigation_wind_compensation else (8 if self.config.bank_lag else 7)
         self.states = ca.SX.sym("navigation_state", self.n_states)
 
     def define_controls(self):
@@ -273,31 +285,63 @@ class NavigationModel(CasadiModel):
         else:
             response = (requested_turn-rate)/c.turn_rate_time_constant_s
             course_rate = rate
+        if c.navigation_wind_compensation:
+            velocity, air_heading = wind_kinematics(self.states)
+            ground_speed = ca.sqrt(ca.sumsqr(velocity[:2]))
+            course_rate = 9.81*ca.tan(rate)*ca.cos(air_heading-direction)/ground_speed
+        else:
+            velocity = ca.vertcat(horizontal_speed*ca.cos(direction),
+                                  horizontal_speed*ca.sin(direction), climb)
         requested_climb = bound((altitude_cmd-z) / c.altitude_time_constant_s, climb_limit)
         acceleration = bound(
             (speed_cmd-speed) / c.navigation_speed_time_constant_s,
             c.maximum_acceleration_mps2,
         )
+        climb_acceleration = (requested_climb-climb) / c.climb_time_constant_s
+        if c.navigation_wind_compensation:
+            # Changing airspeed/climb also rotates ground course in crosswind.
+            horizontal_acceleration = (speed*acceleration-climb*climb_acceleration)/horizontal_speed
+            course_rate += horizontal_acceleration*ca.sin(air_heading-direction)/ground_speed
         derivative = ca.vertcat(
-            horizontal_speed * ca.cos(direction),
-            horizontal_speed * ca.sin(direction),
-            climb,
+            velocity,
             response,
-            (requested_climb-climb) / c.climb_time_constant_s,
+            climb_acceleration,
             course_rate,
             acceleration,
         )
         if c.bank_lag:
             derivative = ca.vertcat(derivative, 0.)
+        if c.navigation_wind_compensation:
+            derivative = ca.vertcat(derivative, 0., 0.)
         self.function = ca.Function(
             "navigation_dynamics", [self.states, self.controls], [derivative]
         )
+
+
+def wind_kinematics(state):
+    """Ground-course state -> ground velocity and air heading, steady horizontal wind.
+
+    The adapter bounds wind magnitude so every allowed airspeed/climb has >=5 m/s
+    forward ground speed on every course. fmax only protects invalid NLP iterates.
+    Vertical wind and sideslip are not estimated by this model.
+    """
+    course, speed, climb = state[5], state[6], state[4]
+    along = ca.vertcat(ca.cos(course), ca.sin(course))
+    wind = state[8:10]
+    cross = -ca.sin(course)*wind[0]+ca.cos(course)*wind[1]
+    forward_air = ca.sqrt(ca.fmax(speed**2-climb**2-cross**2, 1e-6))
+    ground_speed = ca.dot(wind, along)+forward_air
+    horizontal = ground_speed*along
+    air = horizontal-wind
+    return ca.vertcat(horizontal, climb), ca.atan2(air[1], air[0])
 
 
 def attitude_state(state, bank_lag=False, pitch_bias_rad=0.):
     """Approximate coordinated bank; optional body-pitch bias affects payload IO only."""
     bank = state[3] if bank_lag else ca.atan(state[6]*state[3]/9.81)
     heading = state[5]+state[7] if bank_lag else state[5]
+    if state.shape[0] == 10:
+        heading = wind_kinematics(state)[1]+state[7]
     return ca.vertcat(state[:3], bank, ca.asin(state[4]/state[6])+pitch_bias_rad, heading, state[6])
 
 
@@ -319,7 +363,8 @@ def control_blocks(value, horizon):
 class ReducedNavigationSolver:
     """Compress only the NLP; preserve OptiTraj's full trajectory API and checks.
 
-    Heading offset equals measured P[7] at every knot. Controls are shared
+    Heading offset and optional wind equal measured parameters at every knot.
+    Wind is always eliminated, adding no optimization variables. Controls are shared
     within blocks. All remaining dynamics and every pole constraint are kept.
     Expanded results are checked by DirectionalController, including eliminated
     heading equalities. No solver tolerance or bound is relaxed here.
@@ -330,18 +375,19 @@ class ReducedNavigationSolver:
         blocks = control_blocks(problem.config.navigation_control_blocks, problem.N)
         starts = np.cumsum([0] + blocks[:-1]).tolist()
         reduce_heading = problem.config.navigation_reduce_heading_state
-        self.indices = [i for i in range(state_count) if not (reduce_heading and i % n == 7)]
+        frozen = ({7} if reduce_heading else set()) | ({8, 9} if problem.config.navigation_wind_compensation else set())
+        self.indices = [i for i in range(state_count) if i % n not in frozen]
         self.indices += [state_count + 3*k + j for k in starts for j in range(3)]
         lookup = {full: reduced for reduced, full in enumerate(self.indices)}
         z = ca.MX.sym('reduced_navigation', len(self.indices))
-        expanded = [problem.P[7] if reduce_heading and i % n == 7 else z[lookup[i]]
+        expanded = [problem.P[i % n] if i % n in frozen else z[lookup[i]]
                     for i in range(state_count)]
         for start, length in zip(starts, blocks):
             for _ in range(length):
                 expanded.extend(z[lookup[state_count + 3*start + j]] for j in range(3))
         full = ca.vertcat(*expanded)
         self.constraint_indices = [i for i in range(problem.g.numel())
-            if not (reduce_heading and i < problem.equality_count and i % n == 7)]
+            if not (i < problem.equality_count and i % n in frozen)]
         cost_g = ca.Function('full_navigation', [problem.OPT_variables, problem.P],
                              [cost, problem.g])
         reduced_cost, full_g = cost_g(full, problem.P)
@@ -388,12 +434,15 @@ class NavigationProblem(DirectionalProblem):
                 horizontal_speed = ca.sqrt(state[6]**2 - state[4]**2)
                 velocity = ca.vertcat(horizontal_speed*ca.cos(state[5]),
                                       horizontal_speed*ca.sin(state[5]), state[4])
+                if config.navigation_wind_compensation:
+                    velocity = wind_kinematics(state)[0]
                 residual = projected_pole_distance_lower_bound_squared(state[:3], velocity, target,
                     target_exclusion.target_radius_m, target_exclusion.target_height_m) - buffer**2
                 self.g = ca.vertcat(self.g, residual)
 
     def init_solver(self, cost_fn, solver_opts=None, max_wall_time_sec=3.):
-        if self.config.navigation_reduce_heading_state or self.config.navigation_control_blocks:
+        if (self.config.navigation_reduce_heading_state or self.config.navigation_control_blocks
+                or self.config.navigation_wind_compensation):
             self.solver = ReducedNavigationSolver(self, cost_fn, solver_opts)
         else:
             super().init_solver(cost_fn, solver_opts, max_wall_time_sec)
@@ -486,6 +535,14 @@ class NavigationProblem(DirectionalProblem):
 
 
 class NavigationController(DirectionalController):
+    def _solve(self, state, target, previous_control):
+        if self.config.navigation_wind_compensation:
+            values = np.asarray(state, dtype=float)
+            limit = self.config.minimum_speed_mps*np.cos(self.config.max_pitch_rad)-5.
+            if values.shape != (10,) or not np.isfinite(values).all() or np.linalg.norm(values[8:10]) > limit:
+                raise ValueError('wind estimate exceeds all-course ground-speed envelope')
+        return super()._solve(state, target, previous_control)
+
     def _seed_violation(self, guess, state, target, previous_control):
         states, controls = guess
         residual = np.asarray(self._seed_constraints(
