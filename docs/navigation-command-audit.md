@@ -279,3 +279,15 @@ bounds are unchanged. Zero target horizontal speed uses route course. The
 reference is a nominal level-body viewing position; actual boresight still needs
 truth measurement. Wind/nose geometry and independent trace reconstruction are
 tested. No OptiTraj API changes. Root report contains all tuning and flight evidence.
+
+## 2026-12-08 independent altitude-reference weight
+
+Moving-target tests showed that the shared course/altitude weight suppressed
+lateral correction when raised to stabilize altitude commands. Added optional
+`navigation_altitude_control_weight`, default zero for historical compatibility.
+A positive value replaces the altitude part only; course, speed, and slew costs
+retain their existing definitions. It is finite, nonnegative and startup-only.
+Regression checks cover replacement without double counting, unchanged course
+cost, historical zero, invalid values, forwarding, read-only parameters, and
+independent trace reconstruction. Flight verification is recorded in the root
+MPC navigation study. OptiTraj and aircraft dynamics remain unchanged.

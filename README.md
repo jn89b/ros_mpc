@@ -253,3 +253,10 @@ range outside the exclusion radius and inside payload range.
 optimizer's command lower bound, leaving the measured speed envelope unchanged.
 It is a conservative command reserve, not a plant undershoot guarantee. Both
 features are opt-in, validated, startup-only and recorded in solver traces.
+
+Startup-only `navigation_altitude_control_weight` (ROS prefix `mpc_`, default 0)
+lets the navigation objective set altitude-reference cost independently from
+course-reference cost. A positive value replaces only the altitude term with
+`weight * ((altitude_cmd - route_altitude)/100 m)^2`. Zero preserves the shared
+control weight, including historical traces. This prevents a strong altitude
+preference from also blocking lateral correction. It changes no bounds or gates.

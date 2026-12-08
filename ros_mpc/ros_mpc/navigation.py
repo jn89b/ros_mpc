@@ -168,6 +168,7 @@ class NavigationConfig(DirectionalConfig):
     navigation_alignment_weight: float = 0.0
     navigation_alignment_reference_deg: float = 10.0
     navigation_payload_pitch_bias_deg: float = 0.0
+    navigation_altitude_control_weight: float = 0.0
     navigation_cruise_speed_weight: float = 0.0
     navigation_relative_velocity_weight: float = 0.0
     navigation_follow_position_weight: float = 0.0
@@ -235,6 +236,9 @@ class NavigationConfig(DirectionalConfig):
         if self.navigation_reduce_heading_state and not self.bank_lag:
             raise ValueError('heading reduction requires bank_lag')
         control_blocks(self.navigation_control_blocks, self.horizon)
+        weight = self.navigation_altitude_control_weight
+        if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
+            raise ValueError("navigation_altitude_control_weight must be finite and nonnegative")
         weight = self.navigation_cruise_speed_weight
         if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
             raise ValueError('navigation_cruise_speed_weight must be finite and nonnegative')
@@ -580,6 +584,9 @@ class NavigationProblem(DirectionalProblem):
             if c.navigation_cruise_speed_weight > 0:
                 trim_error = trim_error[:2]
                 total += c.navigation_cruise_speed_weight * (u[2]-goal[6])**2
+            if c.navigation_altitude_control_weight > 0:
+                total += c.navigation_altitude_control_weight * trim_error[1]**2
+                trim_error[1] = 0.  # Replace the shared altitude term; keep course tuning independent.
             slew = ca.vertcat(angle_error(u[0], previous[0]), (u[1]-previous[1])/100,
                              (u[2]-previous[2])/(c.maximum_speed_mps-c.minimum_speed_mps))
             total += (w.waypoint_weight * tracking

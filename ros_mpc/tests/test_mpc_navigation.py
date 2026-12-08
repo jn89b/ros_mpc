@@ -291,6 +291,24 @@ class NavigationTests(unittest.TestCase):
                     expected = (weight if weight else .01/100)*offset**2
                     self.assertAlmostEqual(actual, expected)
 
+    def test_altitude_weight_replaces_shared_term_without_changing_course_cost(self):
+        for altitude_weight in (0., 1e7):
+            config = NavigationConfig(horizon=2, navigation_altitude_control_weight=altitude_weight,
+                navigation_cruise_speed_weight=1.,
+                objective_weights=dict(waypoint_weight=0., control_weight=10000., slew_weight=0.))
+            p = NavigationController(config).problem
+            cost = ca.Function('altitude_cost', [p.X, p.U, p.P], [p.compute_total_cost()])
+            state = np.array([0., 0., 67., 0., 0., 0., 23.])
+            command = np.array([.02, 68., 23.])
+            actual = float(cost(np.tile(state[:,None], (1,3)), np.tile(command[:,None], (1,2)),
+                                np.r_[state,state,command]))
+            self.assertAlmostEqual(actual, 10000*.02**2 + (altitude_weight or 10000)/100**2)
+
+    def test_altitude_weight_rejects_invalid_settings(self):
+        for value in (-1., float('inf'), float('nan'), True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                NavigationConfig(navigation_altitude_control_weight=value)
+
     def test_cruise_weight_rejects_invalid_settings(self):
         for value in (-1., float('inf'), float('nan'), True):
             with self.subTest(value=value), self.assertRaises(ValueError):
