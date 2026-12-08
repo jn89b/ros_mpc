@@ -22,6 +22,22 @@ def range_occupancy(squared_range, maximum_range):
     return .5 * (1 + ca.tanh((maximum_range**2-squared_range) / (0.2*maximum_range**2)))
 
 
+
+def payload_origin(state, offset_forward_m):
+    """Payload origin in ENU from the attitude-model state; no Euler interpolation."""
+    pitch, heading = state[4], state[5]
+    forward = ca.vertcat(ca.cos(pitch)*ca.cos(heading),
+                         ca.cos(pitch)*ca.sin(heading), ca.sin(pitch))
+    return state[:3] + offset_forward_m*forward
+
+
+def midpoint_range_occupancy(start, end, target, maximum_range):
+    """Four-midpoint quadrature along a payload-origin chord, not aircraft dynamics."""
+    return sum(range_occupancy(ca.sumsqr(target-(start+fraction*(end-start)))+1e-8,
+                               maximum_range)
+               for fraction in (.125, .375, .625, .875)) / 4
+
+
 def flythrough_payload_active(measured_position, target, route_course, maximum_range):
     """Finish observation after passing the range window along the route.
 
@@ -85,6 +101,7 @@ class NavigationConfig(DirectionalConfig):
     navigation_guard_projection: bool = False
     navigation_payload_flythrough: bool = False
     navigation_dwell_weight: float = 0.0
+    navigation_dwell_integration: str = "endpoint"
     navigation_cruise_speed_weight: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
@@ -105,6 +122,8 @@ class NavigationConfig(DirectionalConfig):
         if type(self.navigation_payload_flythrough) is not bool:
             raise ValueError('navigation_payload_flythrough must be boolean')
         super().__post_init__()
+        if self.navigation_dwell_integration not in ("endpoint", "midpoint4"):
+            raise ValueError("navigation_dwell_integration must be endpoint or midpoint4")
         if not isfinite(self.navigation_dwell_weight) or self.navigation_dwell_weight < 0:
             raise ValueError('navigation_dwell_weight must be finite and nonnegative')
         if (self.navigation_payload_flythrough or self.navigation_dwell_weight > 0) and (
@@ -386,6 +405,13 @@ class NavigationProblem(DirectionalProblem):
                 # Reward predicted time in range; FOV is measured separately.
                 dwell = range_occupancy(distance*self.camera.maximum_range_m**2,
                                         self.camera.maximum_range_m)
+                if c.navigation_dwell_integration == 'midpoint4':
+                    start = payload_origin(attitude_state(self.X[:, k], c.bank_lag),
+                                           self.camera.offset_forward_m)
+                    end = payload_origin(attitude_state(self.X[:, k+1], c.bank_lag),
+                                         self.camera.offset_forward_m)
+                    dwell = midpoint_range_occupancy(start, end, goal[:3]+self.camera.offset,
+                                                     self.camera.maximum_range_m)
                 total += payload_active * (w.range_weight * distance
                           + w.boresight_weight * boresight
                           + w.range_violation_weight * violation

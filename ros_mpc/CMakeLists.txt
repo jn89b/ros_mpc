@@ -66,6 +66,7 @@ if(BUILD_TESTING)
     tests/test_mpc_camera.py
     tests/test_mpc_payload_objective.py
     tests/test_mpc_navigation.py
+    tests/test_mpc_dwell.py
   )
   foreach(_test_path ${_pytest_tests})
     get_filename_component(_test_name ${_test_path} NAME_WE)

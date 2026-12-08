@@ -193,3 +193,12 @@ control/slew costs, all constraints and solver validation remain. No command is
 substituted or sent outside MPC. This avoids an unnecessary post-pass return
 turn in a single-pass mission. It is not an observation-complete latch: route
 geometry determines the condition each solve. Both options default off/zero.
+
+### Experimental dwell integration
+
+Navigation supports startup-only `navigation_dwell_integration` (ROS parameter
+`mpc_navigation_dwell_integration`): `endpoint` preserves historical scoring;
+`midpoint4` averages range occupancy at four midpoints of each predicted payload-origin
+chord. It includes the forward sensor offset and leaves other costs and constraints
+unchanged. This is objective quadrature, not a change to the dynamics integrator.
+Traces record the selection; historical traces without it use endpoint scoring.
