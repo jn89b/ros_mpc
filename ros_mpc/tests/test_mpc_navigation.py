@@ -8,11 +8,68 @@ import casadi as ca
 import numpy as np
 
 from ros_mpc.navigation import (NavigationConfig, NavigationController, NavigationModel,
-                               attitude_state, projected_pole_distance_lower_bound_squared)
+                               attitude_state, projected_pole_distance_lower_bound_squared,
+                               range_occupancy, flythrough_payload_active)
 from ros_mpc.worker import _controller_factory
 
 
 class NavigationTests(unittest.TestCase):
+    def test_recorded_overflight_does_not_combine_different_closest_times(self):
+        import json
+        from pathlib import Path
+        data=json.loads((Path(__file__).parent/'fixtures/navigation-overflight-projection.json').read_text())
+        config=dict(data['config']);config.pop('controller_kind');config['solver_budget_s']=1.
+        controller=NavigationController(NavigationConfig(**config))
+        request=data['request'];s=np.array(request['state']);target=np.array(request['target'])
+        pole=target[:3]+np.asarray(controller.problem.camera.offset).reshape(3)
+        vh=np.sqrt(s[6]**2-s[4]**2);velocity=ca.DM([vh*np.cos(s[5]),vh*np.sin(s[5]),s[4]])
+        distance=float(projected_pole_distance_lower_bound_squared(ca.DM(s[:3]),velocity,ca.DM(pole),1.,60.))
+        self.assertGreater(distance,3.001**2)
+        result=controller.solve(s,target,request['control'])
+        self.assertEqual(result['solver_status'],'Solve_Succeeded')
+
+    def test_recorded_descent_cannot_bypass_initial_projection(self):
+        # capsule-r1: a descending 65 m-route request was outside the model's
+        # conservative capsule envelope. More solver time must not accept it.
+        import json
+        from pathlib import Path
+        data = json.loads((Path(__file__).parent / 'fixtures/navigation-descending-overflight.json').read_text())
+        config = dict(data['config'])
+        config.pop('controller_kind')
+        config['solver_budget_s'] = 1.
+        controller = NavigationController(NavigationConfig(**config))
+        request = data['request']
+        state = np.array(request['state'])
+        target = np.array(request['target'])
+        pole = target[:3] + np.asarray(controller.problem.camera.offset).reshape(3)
+        horizontal_speed = np.sqrt(state[6]**2-state[4]**2)
+        velocity = ca.DM([horizontal_speed*np.cos(state[5]),
+                          horizontal_speed*np.sin(state[5]), state[4]])
+        distance = float(projected_pole_distance_lower_bound_squared(
+            ca.DM(state[:3]), velocity, ca.DM(pole), 1., 60.))
+        self.assertLess(distance, 3.001**2)
+        with self.assertRaises(ValueError):
+            controller.solve(state, target, request['control'])
+        self.assertIsNone(controller._warm_controls)
+        # Raising the aircraft 2 m, with the pole unchanged, restores this
+        # frozen-velocity clearance. This is a geometry test, not flight proof.
+        raised = state[:3] + np.array([0., 0., 2.])
+        self.assertGreater(float(projected_pole_distance_lower_bound_squared(
+            ca.DM(raised), velocity, ca.DM(pole), 1., 60.)), 3.001**2)
+
+    def test_dwell_score_and_route_exit(self):
+        self.assertAlmostEqual(float(range_occupancy(100.,10.)),.5)
+        self.assertGreater(float(range_occupancy(25.,10.)),float(range_occupancy(81.,10.)))
+        self.assertLess(float(range_occupancy(400.,10.)),1e-6)
+        target=ca.DM([0,0,60])
+        for position,expected in (([0,-100,66],1),([0,9,66],1),([0,11,66],0),([100,0,66],1)):
+            self.assertEqual(float(flythrough_payload_active(ca.DM(position),target,pi/2,10.)),expected)
+        # The route direction, not the instantaneous aircraft heading, defines exit.
+        self.assertEqual(float(flythrough_payload_active(ca.DM([11,0,66]),target,0.,10.)),0.)
+        for weight in (-1.,float('nan'),float('inf')):
+            with self.assertRaises(ValueError): NavigationConfig(navigation_dwell_weight=weight)
+        with self.assertRaises(ValueError): NavigationConfig(navigation_payload_flythrough=True)
+
     def test_projection_bound_does_not_overestimate_segment_distance(self):
         p, v = ca.MX.sym('p', 3), ca.MX.sym('v', 3)
         top = ca.DM([0.,0.,60.])
@@ -30,7 +87,7 @@ class NavigationTests(unittest.TestCase):
             sampled = np.min(side**2+cap**2)
             self.assertLessEqual(float(bound(position,velocity)),sampled+1e-9)
         self.assertAlmostEqual(float(bound([-20.,0.,60.],[23.,0.,0.])),0.)
-        self.assertAlmostEqual(float(bound([0.,0.,67.],[23.,0.,0.])),6.995**2)
+        self.assertAlmostEqual(float(bound([0.,0.,67.],[23.,0.,0.])),(6.-1e-6)**2)
 
     def test_recorded_zero_climb_transition_converges(self):
         # Pilot v1 stalled at the nonsmooth cap-interval transition, even with

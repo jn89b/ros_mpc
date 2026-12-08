@@ -17,29 +17,64 @@ def angle_error(command, direction):
     return ca.atan2(ca.sin(command-direction), ca.cos(command-direction))
 
 
-def projected_pole_distance_lower_bound_squared(position, velocity, top, radius, height):
-    """Conservative distance to a finite pole over two seconds of straight motion.
+def range_occupancy(squared_range, maximum_range):
+    """Smooth range-only dwell score; 0.5 at the optical boundary."""
+    return .5 * (1 + ca.tanh((maximum_range**2-squared_range) / (0.2*maximum_range**2)))
 
-    Minimize horizontal and vertical gaps separately. Every segment point has
-    at least both gaps, even when their minima occur at different times. Their
-    squared sum therefore cannot overestimate the true minimum distance. This
-    is exact for level side passes and conservative near a rounded cap edge.
+
+def flythrough_payload_active(measured_position, target, route_course, maximum_range):
+    """Finish observation after passing the range window along the route.
+
+    This parameter-only switch is constant during a solve. It does not let the
+    optimizer switch off its cost by selecting a future state or command.
     """
-    delta = position - top
-    horizontal_velocity = velocity[:2]
-    closest_time = ca.fmin(2., ca.fmax(0., -ca.dot(delta[:2], horizontal_velocity) /
-                                      ca.fmax(ca.sumsqr(horizontal_velocity), 1e-12)))
-    closest_horizontal = delta[:2] + closest_time*horizontal_velocity
-    radial = ca.sqrt(ca.sumsqr(closest_horizontal) + 1e-12) - 1e-6
-    side_gap = ca.fmax(radial - radius, 0.)
-    end_height = delta[2] + 2.*velocity[2]
-    # Smooth *outward* interval bounds avoid a derivative jump at zero climb.
-    # The 1 cm smoothing scale adds at most 5 mm of conservatism at each cap.
-    span = ca.sqrt((end_height-delta[2])**2 + .01**2)
-    low = (delta[2] + end_height - span) / 2
-    high = (delta[2] + end_height + span) / 2
-    cap_gap = ca.fmax(0., ca.fmax(low, -height-high))
-    return side_gap**2 + cap_gap**2
+    along = ca.dot(measured_position[:2]-target[:2],
+                   ca.vertcat(ca.cos(route_course), ca.sin(route_course)))
+    return ca.if_else(along > maximum_range, 0., 1.)
+
+
+def projected_pole_distance_lower_bound_squared(position, velocity, top, radius, height,
+                                                horizon_s=2.):
+    """Conservative distance along one segment to a capsule enclosing the pole.
+
+    The pole axis is a vertical segment. Its closest distance to the moving
+    point occurs at an endpoint or a stationary point in one of three regions:
+    above the top, beside the axis, or below the bottom. Evaluate all three
+    stationary times, clipped to the motion segment, with the actual cap gap.
+    Inflating the axis by the pole radius encloses the finite cylinder, adding
+    at most one pole radius of conservatism over its flat top/bottom.
+    """
+    delta = position-top
+    speed_squared = ca.fmax(ca.sumsqr(velocity),1e-12)
+    times = [-ca.dot(delta[:2],velocity[:2])/ca.fmax(ca.sumsqr(velocity[:2]),1e-12),
+             -ca.dot(delta,velocity)/speed_squared,
+             -ca.dot(delta+ca.DM([0.,0.,height]),velocity)/speed_squared]
+    distances = []
+    for candidate in times:
+        t = ca.fmin(horizon_s,ca.fmax(0.,candidate))
+        point = delta+t*velocity
+        cap_gap = ca.fmax(0.,ca.fmax(point[2],-height-point[2]))
+        distances.append(ca.sumsqr(point[:2])+cap_gap**2)
+    squared = ca.fmin(distances[0],ca.fmin(distances[1],distances[2]))
+    axis_distance = ca.sqrt(squared+1e-12)-1e-6
+    return ca.fmax(axis_distance-radius,0.)**2
+
+
+def navigation_segment_padding(config):
+    """Bound model/chord deviation by max acceleration * dt²/8.
+
+    Bounds apply to the continuous kinematic model within its state envelope;
+    they are not a guarantee for the measured aircraft or numerical integration.
+    """
+    c = config
+    climb = c.minimum_speed_mps*np.sin(c.max_pitch_rad)
+    vertical_acceleration = (c.maximum_climb_rate_mps+climb)/c.climb_time_constant_s
+    horizontal_min = np.sqrt(c.minimum_speed_mps**2-climb**2)
+    tangential = (c.maximum_speed_mps*c.maximum_acceleration_mps2+
+                  climb*vertical_acceleration)/horizontal_min
+    lateral = 9.81*np.tan(c.max_roll_rad) if c.bank_lag else c.maximum_speed_mps*c.maximum_turn_rate_rad_s
+    acceleration = np.sqrt(tangential**2+lateral**2+vertical_acceleration**2)
+    return float(acceleration*c.dt_s**2/8 + .001)
 
 
 @dataclass(frozen=True)
@@ -48,6 +83,8 @@ class NavigationConfig(DirectionalConfig):
     navigation_reduce_heading_state: bool = False
     navigation_control_blocks: str = ""
     navigation_guard_projection: bool = False
+    navigation_payload_flythrough: bool = False
+    navigation_dwell_weight: float = 0.0
     navigation_cruise_speed_weight: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
@@ -65,7 +102,14 @@ class NavigationConfig(DirectionalConfig):
     def __post_init__(self):
         if type(self.navigation_guard_projection) is not bool:
             raise ValueError('navigation_guard_projection must be boolean')
+        if type(self.navigation_payload_flythrough) is not bool:
+            raise ValueError('navigation_payload_flythrough must be boolean')
         super().__post_init__()
+        if not isfinite(self.navigation_dwell_weight) or self.navigation_dwell_weight < 0:
+            raise ValueError('navigation_dwell_weight must be finite and nonnegative')
+        if (self.navigation_payload_flythrough or self.navigation_dwell_weight > 0) and (
+                self.objective_mode != 'range_boresight' or self.camera is None):
+            raise ValueError('payload flythrough/dwell requires a range_boresight payload')
         if self.navigation_guard_projection and (
                 self.target_exclusion is None or
                 self.target_exclusion.get('geometry') != 'finite_cylinder'):
@@ -259,15 +303,21 @@ class NavigationProblem(DirectionalProblem):
     def __init__(self, params, model, config, camera=None, target_exclusion=None):
         self.config = config
         self.camera = camera
-        super().__init__(params, model, target_exclusion)
+        super().__init__(params, model, None if config.navigation_guard_projection else target_exclusion)
         if config.navigation_guard_projection:
             target = self.P[model.n_states:model.n_states+3] + ca.DM(target_exclusion.offset)
-            # Account for the independent SITL guard at each predicted knot.
-            # Original padded path constraints remain in DirectionalProblem.
+            # Swept capsule constraints replace speed-based knot padding in this
+            # opt-in model. Include a continuous-model acceleration/chord bound.
             # This does not compensate for aircraft/model mismatch.
             # 1 mm covers the guard's conservative finite-search error
             # (<0.14 mm at 30 m/s) and the 1e-4 squared-residual tolerance.
             buffer = target_exclusion.aircraft_radius_m + target_exclusion.clearance_margin_m + .001
+            segment_buffer = target_exclusion.aircraft_radius_m + target_exclusion.clearance_margin_m + navigation_segment_padding(config)
+            for k in range(self.N):
+                delta = self.X[:3,k+1]-self.X[:3,k]
+                distance = projected_pole_distance_lower_bound_squared(self.X[:3,k],delta,target,
+                    target_exclusion.target_radius_m,target_exclusion.target_height_m,horizon_s=1.)
+                self.g = ca.vertcat(self.g,distance-segment_buffer**2)
             for k in range(self.N + 1):
                 state = self.X[:, k]
                 horizontal_speed = ca.sqrt(state[6]**2 - state[4]**2)
@@ -309,6 +359,10 @@ class NavigationProblem(DirectionalProblem):
         n = self.casadi_model.n_states
         goal = self.P[n:2*n]
         previous = self.P[2*n:2*n+3]
+        payload_active = 1.
+        if c.navigation_payload_flythrough:
+            payload_active = flythrough_payload_active(self.P[:3], goal[:3]+self.camera.offset,
+                                                       goal[5], self.camera.maximum_range_m)
         total = 0
         for k in range(self.N):
             u = self.U[:, k]
@@ -329,9 +383,13 @@ class NavigationProblem(DirectionalProblem):
                 distance, boresight, violation = payload_terms(
                     attitude_state(self.X[:, k+1], c.bank_lag), goal[:3]+self.camera.offset, self.camera
                 )
-                total += (w.range_weight * distance
+                # Reward predicted time in range; FOV is measured separately.
+                dwell = range_occupancy(distance*self.camera.maximum_range_m**2,
+                                        self.camera.maximum_range_m)
+                total += payload_active * (w.range_weight * distance
                           + w.boresight_weight * boresight
-                          + w.range_violation_weight * violation)
+                          + w.range_violation_weight * violation
+                          - c.navigation_dwell_weight * dwell)
         return total/self.N
 
 

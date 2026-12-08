@@ -147,16 +147,21 @@ blocking deliberately restricts the candidate controls. See
 ## Optional navigation projection constraint
 
 `NavigationConfig(navigation_guard_projection=True)` requires finite-cylinder
-exclusion. It constrains a conservative lower bound on distance to the pole
-along two seconds of frozen velocity at every predicted knot. This anticipates
-the independent SITL projection guard; the guard itself is unchanged. Horizontal
-and vertical gap minima are computed separately, which is conservative near cap
-edges but still allows overflight. A 1 mm numerical allowance covers the guard's
-search resolution and constraint tolerance at the study dimensions. Smooth
-outward height bounds add at most 5 mm at each cap and avoid a derivative jump
-at zero climb. Existing path padding remains.
-The default is false. Model error and motion between prediction knots remain
-validation limits; this is not an aircraft safety guarantee.
+exclusion. It constrains distance to a capsule that encloses the finite pole
+along two seconds of frozen velocity at every predicted knot. The closest point
+uses horizontal and vertical coordinates at the same time. This replaces the
+previous separate minima, which could incorrectly exclude a feasible overflight.
+The capsule adds up to one pole radius of conservatism above the flat cap.
+The independent SITL projection guard is unchanged.
+
+In this opt-in mode, swept capsule constraints also check the straight segment
+between consecutive prediction knots. They replace the legacy speed-based knot
+padding with a continuous-model chord-deviation allowance, `a_max*dt²/8`, plus
+1 mm. The acceleration bound uses the configured state and response bounds.
+This is not a bound on aircraft/model mismatch or RK4 integration error. The
+frozen-velocity constraints retain a 1 mm numerical allowance. The default is
+false, and other profiles retain their original path constraints. Neither model
+constraint is an aircraft safety guarantee.
 
 The default worker age limit remains 50 ms. `WorkerSettings(deadline_s=0.5)`
 is supported for the explicitly selected, more lenient simulation experiment.
@@ -170,3 +175,21 @@ the measured state and uses it only when its violation is lower. Valid warm
 starts are retained. The trace records `route_rollout` when this repair is used;
 the seed is never sent as a command. Optimization and result validation still
 apply, and neither seed guarantees convergence.
+
+
+## Optional range-time flythrough objective
+
+`NavigationConfig(navigation_dwell_weight=100., navigation_payload_flythrough=True)`
+adds a smooth range-occupancy reward to `range_boresight` mode. It requires a
+payload configuration. The score is `0.5*(1+tanh((R²-r²)/(0.2*R²)))`, where
+`r` is payload slant range and `R` is maximum usable range. The stage cost
+subtracts weight times score. The fixed-dt horizon mean is proportional to
+predicted time in range; FOV is deliberately measured separately.
+
+The optional flythrough completion condition uses measured position projected
+along the route course: once more than R past the observation target, the
+payload costs and reward are disabled for that solve. Tracking, speed preference,
+control/slew costs, all constraints and solver validation remain. No command is
+substituted or sent outside MPC. This avoids an unnecessary post-pass return
+turn in a single-pass mission. It is not an observation-complete latch: route
+geometry determines the condition each solve. Both options default off/zero.

@@ -180,3 +180,29 @@ configuration, and rejection of an initial pole intersection. The first pole
 fixture inherited a target offset, so did not actually intersect the pole; it
 was corrected to explicit zero offsets. Failed evidence is retained in the root
 `.mide-sitl/mpc/simplified-navigation/checks/controller.log`.
+
+
+## Range-time pass and conservative projection correction — 2026-12-07
+
+Added opt-in range-occupancy reward and a route-progress condition that ends
+payload pursuit after passing the range window. Both default off/zero. The
+course/altitude/airspeed interface, solver result validation, warm start and
+worker lifetime remain. The study uses the existing command-reference cost to
+discourage a post-pass turn while leaving speed free within 20–30 m/s.
+
+Replaced separate horizontal/vertical forecast minima with distance to a capsule
+enclosing the finite pole. It evaluates both coordinates at the same time.
+The optional guard-aware problem also checks swept prediction segments, with a
+continuous-model acceleration/chord bound plus 1 mm, instead of speed-based knot
+padding. The bound is not an aircraft-model-error or integration-error guarantee.
+Other profiles retain their existing path constraints. The independent simulator
+guard is unchanged. The capsule is conservative above the pole's flat cap.
+
+Regression evidence includes a recorded previously infeasible overflight that
+now solves and a later descending request that must still be rejected because
+its initial capsule projection intersects the envelope. This latter failure
+motivated the 67 m route test; no collision threshold was relaxed. Flight results
+are in the root navigation study. The source suite now has 73 passing tests;
+the final CMake run has 78 passing tests with zero errors/failures/skips,
+including the recorded-descent regression. The root study suite has 231 passing tests. No OptiTraj API change.
+Audit method: code inspection and automated checks, not independent review.

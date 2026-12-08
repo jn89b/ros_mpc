@@ -1,0 +1,106 @@
+{
+  "provenance": "regularized-r1 first infeasible request; independent straight-line guard remains clear",
+  "config": {
+    "horizon": 15,
+    "dt_s": 0.2,
+    "minimum_altitude_m": 50.0,
+    "maximum_altitude_m": 150.0,
+    "minimum_speed_mps": 20.0,
+    "maximum_speed_mps": 30.0,
+    "max_roll_rad": 0.7853981633974483,
+    "max_pitch_rad": 0.2617993877991494,
+    "max_pitch_control_rad": 0.17453292519943295,
+    "roll_state_margin_rad": 0.0,
+    "pitch_state_margin_rad": 0.0,
+    "solver_budget_s": 0.3,
+    "camera": {
+      "weight": 10000.0,
+      "offset_forward_m": 0.01,
+      "azimuth_deg": 0.0,
+      "elevation_deg": -0.0,
+      "horizontal_fov_deg": 60.0,
+      "vertical_fov_deg": 60.0,
+      "minimum_range_m": 0.0,
+      "maximum_range_m": 10.0,
+      "target_offset_east_m": 0.0,
+      "target_offset_north_m": -275.0,
+      "target_offset_up_m": -6.0
+    },
+    "target_exclusion": {
+      "geometry": "finite_cylinder",
+      "target_radius_m": 1.0,
+      "aircraft_radius_m": 3.0,
+      "clearance_margin_m": 0.0,
+      "target_offset_east_m": 0.0,
+      "target_offset_north_m": -275.0,
+      "target_offset_up_m": -6.0,
+      "target_height_m": 60.0
+    },
+    "objective_mode": "range_boresight",
+    "objective_weights": {
+      "range_weight": 0.1,
+      "boresight_weight": 2.0,
+      "waypoint_weight": 0.05,
+      "control_weight": 10000.0,
+      "slew_weight": 0.1,
+      "range_violation_weight": 0.0
+    },
+    "warm_start": true,
+    "roll_time_constant_s": 0.2,
+    "pitch_time_constant_s": 0.1,
+    "speed_time_constant_s": 0.15,
+    "navigation_reduce_heading_state": true,
+    "navigation_control_blocks": "1,1,2,3,4,4",
+    "navigation_guard_projection": true,
+    "navigation_payload_flythrough": true,
+    "navigation_dwell_weight": 100.0,
+    "navigation_cruise_speed_weight": 1.0,
+    "bank_lag": true,
+    "bank_time_constant_s": 0.5,
+    "course_bank_gain": 0.8726646259971648,
+    "lateral_acceleration_limit_mps2": 4.0,
+    "direction_time_constant_s": 2.0,
+    "turn_rate_time_constant_s": 0.5,
+    "altitude_time_constant_s": 5.0,
+    "climb_time_constant_s": 1.0,
+    "navigation_speed_time_constant_s": 2.0,
+    "maximum_turn_rate_rad_s": 0.13333333333333333,
+    "maximum_climb_rate_mps": 3.0,
+    "maximum_acceleration_mps2": 2.0,
+    "controller_kind": "navigation"
+  },
+  "request": {
+    "state": [
+      18.516538619995117,
+      1868.7030029296875,
+      68.13,
+      0.008654134348035086,
+      -2.5818519592285156,
+      1.5608561329776554,
+      22.321258544921875,
+      -0.010906599610822187
+    ],
+    "target": [
+      17.532644342372564,
+      2168.486654906655,
+      66.00445438480378,
+      0.0,
+      0.0,
+      1.5708084239637206,
+      23.0,
+      0.0
+    ],
+    "control": [
+      1.5710823847539768,
+      65.59510418957318,
+      23.50117302852844
+    ],
+    "key": [
+      "payload-study-payload_dwell:route",
+      0
+    ],
+    "generation": 2,
+    "submitted_s": 25912.440053067,
+    "reuse_solution": true
+  }
+}
