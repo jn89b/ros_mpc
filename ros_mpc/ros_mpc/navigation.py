@@ -24,6 +24,23 @@ def relative_velocity_cost(state):
     return ca.sumsqr(ground_velocity-state[13:16])
 
 
+def following_position_cost(state, camera, range_m, route_course):
+    """Follow a payload viewpoint in the target-motion frame (level-body reference).
+
+    Actual payload origin includes measured/predicted attitude and nose offset.
+    The target-course fallback is deterministic for zero horizontal target speed.
+    """
+    heading = ca.if_else(ca.sumsqr(state[13:15]) > 1e-8,
+                         ca.atan2(state[14], state[13]), route_course)
+    azimuth = heading + np.radians(camera.azimuth_deg)
+    elevation = np.radians(camera.elevation_deg)
+    boresight = ca.vertcat(ca.cos(elevation)*ca.cos(azimuth),
+                           ca.cos(elevation)*ca.sin(azimuth), ca.sin(elevation))
+    desired_origin = state[10:13]-range_m*boresight
+    origin = payload_origin(attitude_state(state, True), camera.offset_forward_m)
+    return ca.sumsqr(origin-desired_origin)
+
+
 def range_occupancy(squared_range, maximum_range):
     """Smooth range-only dwell score; 0.5 at the optical boundary."""
     return .5 * (1 + ca.tanh((maximum_range**2-squared_range) / (0.2*maximum_range**2)))
@@ -153,6 +170,9 @@ class NavigationConfig(DirectionalConfig):
     navigation_payload_pitch_bias_deg: float = 0.0
     navigation_cruise_speed_weight: float = 0.0
     navigation_relative_velocity_weight: float = 0.0
+    navigation_follow_position_weight: float = 0.0
+    navigation_follow_range_m: float = 8.0
+    navigation_command_speed_reserve_mps: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
     course_bank_gain: float = 0.8726646259971648  # 5000 centidegrees/radian
@@ -223,6 +243,27 @@ class NavigationConfig(DirectionalConfig):
             raise ValueError('navigation_relative_velocity_weight must be finite and nonnegative')
         if weight > 0 and not self.navigation_moving_target:
             raise ValueError('relative velocity cost requires moving target mode')
+        weight = self.navigation_follow_position_weight
+        if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
+            raise ValueError('navigation_follow_position_weight must be finite and nonnegative')
+        distance = self.navigation_follow_range_m
+        if isinstance(distance, bool) or not isfinite(distance) or distance <= 0:
+            raise ValueError('navigation_follow_range_m must be finite and positive')
+        reserve = self.navigation_command_speed_reserve_mps
+        if (isinstance(reserve, bool) or not isfinite(reserve) or
+                not 0 <= reserve < self.maximum_speed_mps-self.minimum_speed_mps):
+            raise ValueError('navigation_command_speed_reserve_mps must fit within speed bounds')
+        if (weight > 0 or reserve > 0) and not self.navigation_moving_target:
+            raise ValueError('following position and command reserve require moving target mode')
+        if weight > 0:
+            if self.objective_mode != 'range_boresight' or self.camera is None:
+                raise ValueError('following position requires a payload objective')
+            from .camera import CameraConfig, TargetExclusionConfig
+            camera = CameraConfig(**self.camera)
+            exclusion = TargetExclusionConfig(**self.target_exclusion)
+            clearance = exclusion.target_radius_m+exclusion.aircraft_radius_m+exclusion.clearance_margin_m
+            if not clearance+abs(camera.offset_forward_m) < distance <= camera.maximum_range_m:
+                raise ValueError('following range must exceed exclusion distance and be within payload range')
         if type(self.bank_lag) is not bool:
             raise ValueError('bank_lag must be boolean')
         if self.objective_mode == "legacy":
@@ -285,7 +326,7 @@ class NavigationModel(CasadiModel):
         self.set_control_limits({
             "direction_cmd": {"min": -pi, "max": pi},
             "altitude_cmd": {"min": c.minimum_altitude_m, "max": c.maximum_altitude_m},
-            "airspeed_cmd": {"min": c.minimum_speed_mps, "max": c.maximum_speed_mps},
+            "airspeed_cmd": {"min": c.minimum_speed_mps+c.navigation_command_speed_reserve_mps, "max": c.maximum_speed_mps},
         })
 
     def define_states(self):
@@ -547,6 +588,9 @@ class NavigationProblem(DirectionalProblem):
             previous = u
             if c.navigation_relative_velocity_weight > 0:
                 total += c.navigation_relative_velocity_weight * relative_velocity_cost(self.X[:, k+1])
+            if c.navigation_follow_position_weight > 0:
+                total += c.navigation_follow_position_weight * following_position_cost(
+                    self.X[:, k+1], self.camera, c.navigation_follow_range_m, goal[5])
             if self.camera is not None and c.objective_mode == "range_boresight":
                 distance, boresight, violation = payload_terms(
                     attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), payload_target(k+1), self.camera

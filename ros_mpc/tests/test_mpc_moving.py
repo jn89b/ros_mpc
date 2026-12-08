@@ -5,7 +5,7 @@ import unittest
 import casadi as ca
 import numpy as np
 from ros_mpc.navigation import (NavigationConfig, NavigationController, NavigationModel,
-    projected_sphere_distance_squared, midpoint_visible_occupancy, wind_kinematics, relative_velocity_cost)
+    projected_sphere_distance_squared, midpoint_visible_occupancy, wind_kinematics, relative_velocity_cost, following_position_cost)
 from ros_mpc.camera import CameraConfig, geometry
 
 
@@ -18,6 +18,41 @@ def moving_config(**values):
 
 
 class MovingTargetTests(unittest.TestCase):
+    def test_following_viewpoint_geometry_and_unit_position_error(self):
+        camera=CameraConfig(minimum_range_m=0.,maximum_range_m=10.,elevation_deg=-45.)
+        gap=8./np.sqrt(2.)
+        state=ca.DM([0,-gap-.01,60+gap,0,0,pi/2,23,0,0,0,0,0,60,0,20,0])
+        self.assertAlmostEqual(float(following_position_cost(state,camera,8.,pi/2)),0.,places=10)
+        state[0]=1.
+        self.assertAlmostEqual(float(following_position_cost(state,camera,8.,pi/2)),1.,places=10)
+        state[13:15]=ca.DM([0,0])
+        self.assertAlmostEqual(float(following_position_cost(state,camera,8.,pi/2)),1.,places=10)
+        state[5]+=2*pi
+        self.assertAlmostEqual(float(following_position_cost(state,camera,8.,pi/2)),1.,places=10)
+
+    def test_following_reserve_tightens_commands_not_measured_state_bounds(self):
+        config=moving_config(objective_mode='range_boresight',camera={'maximum_range_m':10.},
+            navigation_follow_position_weight=10.,navigation_relative_velocity_weight=40.,
+            navigation_command_speed_reserve_mps=1.,navigation_cruise_speed_weight=.1)
+        controller=NavigationController(config)
+        self.assertEqual(controller.model.state_limits['v']['min'],20.)
+        self.assertEqual(controller.model.control_limits['airspeed_cmd']['min'],21.)
+        state=[0,0,67,0,0,pi/2,20.5,0,0,0,0,8,60,0,20,0]
+        result=controller.solve(state,[0,1000,67,0,0,pi/2,23]+[0]*9,[pi/2,67,23])
+        self.assertGreaterEqual(min(result['solution']['controls']['airspeed_cmd']),21.-1e-6)
+
+    def test_following_invalid_configuration(self):
+        for name in ('navigation_follow_position_weight','navigation_command_speed_reserve_mps',
+                     'navigation_follow_range_m'):
+            for value in (-1.,float('nan'),float('inf'),True):
+                with self.assertRaises(ValueError):moving_config(**{name:value})
+        for distance in (0.,4.,11.):
+            with self.assertRaises(ValueError):moving_config(objective_mode='range_boresight',
+                camera={'maximum_range_m':10.},navigation_follow_position_weight=1.,
+                navigation_follow_range_m=distance)
+        with self.assertRaises(ValueError):NavigationConfig(navigation_follow_position_weight=1.)
+        with self.assertRaises(ValueError):moving_config(navigation_command_speed_reserve_mps=10.)
+
     def test_relative_velocity_cost_uses_ground_speed_and_all_axes(self):
         state=ca.DM([0,0,67,0,0,0,23,0,-3,0,20,0,60,20,0,0])
         self.assertAlmostEqual(float(relative_velocity_cost(state)),0.,places=10)

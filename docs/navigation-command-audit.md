@@ -269,3 +269,13 @@ Checks: squared error, wind compensation, vertical/lateral components, heading
 wrap, invalid/static configurations, and reduced predicted closing speed. Root
 study reconstructs the contribution independently from saved traces. The root
 study report records flight evidence and limitations; no improvement is assumed.
+
+## Target-relative viewpoint cost (2026-12-08)
+
+Added optional following-position cost (squared payload-origin ENU distance
+from a viewpoint oriented with target motion) and a command-speed reserve that
+only tightens control bounds. Static/default weights and state/freshness/authority
+bounds are unchanged. Zero target horizontal speed uses route course. The
+reference is a nominal level-body viewing position; actual boresight still needs
+truth measurement. Wind/nose geometry and independent trace reconstruction are
+tested. No OptiTraj API changes. Root report contains all tuning and flight evidence.

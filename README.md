@@ -236,3 +236,20 @@ cruise preference, payload terms and constraints remain. Ground velocity include
 estimated wind. Zero preserves static and previous moving-target objectives.
 The study CLI exposes `--navigation-relative-velocity-weight`; manifests and
 solver configuration traces retain its value for reconstruction and audits.
+
+### Moving payload viewpoint objective
+
+Startup-only `navigation_follow_position_weight` (ROS prefix `mpc_`, default 0)
+adds squared position error in metres from a target-relative payload viewpoint.
+The point is `target - navigation_follow_range_m * boresight`, with the nominal
+level-body boresight rotated to the target's horizontal motion direction. Range
+defaults to 8 m. Zero horizontal target velocity uses route course. Predicted
+payload origin includes attitude and the nose offset. This geometric reference
+is not a guarantee of actual boresight alignment or clearance; existing constraints
+remain. A positive weight requires moving-target payload mode and a reference
+range outside the exclusion radius and inside payload range.
+
+`navigation_command_speed_reserve_mps` (default 0) optionally raises only the
+optimizer's command lower bound, leaving the measured speed envelope unchanged.
+It is a conservative command reserve, not a plant undershoot guarantee. Both
+features are opt-in, validated, startup-only and recorded in solver traces.
