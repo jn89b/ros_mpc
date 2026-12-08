@@ -248,3 +248,10 @@ analytically in the reduced solve. Midpoint objectives sample both moving payloa
 and target; collision projection uses relative velocity. Historical static paths
 retain their behavior. Five moving-model tests and both objective reconstruction
 modes pass. No OptiTraj API change. Flight validation remains separate.
+
+Moving confirmation recorded one infeasible initial relative-motion forecast.
+The result was rejected, held commands retained age, and the flight recovered.
+Fixture navigation-moving-rejection.json and the six-test moving suite verify
+rejection/reset and later recovery. The first diagnostic-label assertion expected
+the worker label instead of the direct controller label; corrected without runtime
+changes. Two complete pairs show a range/view tradeoff, not sustained following.

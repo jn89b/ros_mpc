@@ -5,7 +5,7 @@ import unittest
 import casadi as ca
 import numpy as np
 from ros_mpc.navigation import (NavigationConfig, NavigationController, NavigationModel,
-    projected_sphere_distance_squared, midpoint_visible_occupancy)
+    projected_sphere_distance_squared, midpoint_visible_occupancy, wind_kinematics)
 from ros_mpc.camera import CameraConfig, geometry
 
 
@@ -53,6 +53,25 @@ class MovingTargetTests(unittest.TestCase):
             controller.solve([0,0,67,0,0,pi/2,23,0,0,0,0,2,67,0,20,0],
                 [0,1000,67,0,0,pi/2,23]+[0]*9,[pi/2,67,23])
         self.assertIsNone(controller._warm_controls)
+
+    def test_recorded_forecast_rejection_resets_then_recovers(self):
+        import json
+        from pathlib import Path
+        data=json.loads((Path(__file__).parent/'fixtures/navigation-moving-rejection.json').read_text())
+        values=data['config'];values.pop('controller_kind');values['solver_budget_s']=1.
+        controller=NavigationController(NavigationConfig(**values))
+        request=data['request'];state=ca.DM(request['state'])
+        distance=float(projected_sphere_distance_squared(
+            state[:3]-state[10:13],wind_kinematics(state)[0]-state[13:16]))
+        self.assertLess(distance,4.001**2)
+        with self.assertRaisesRegex(ValueError,'solver:'):
+            controller.solve(request['state'],request['target'],request['control'])
+        self.assertIsNone(controller._warm_controls)
+        # A later usable input can recover; the failed trajectory is never reused.
+        safe=list(request['state']);safe[11]+=100.
+        result=controller.solve(safe,request['target'],request['control'])
+        self.assertIn(result['solver_status'],('Solve_Succeeded','Solved_To_Acceptable_Level'))
+        self.assertEqual(result['initial_guess_mode'],'rollout')
 
     def test_invalid_profiles_rejected(self):
         for values in ({'navigation_moving_target':1},{'navigation_moving_target':True}):
