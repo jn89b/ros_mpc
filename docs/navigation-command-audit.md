@@ -311,3 +311,22 @@ root `.mide-sitl/mpc/wind-view-validation/`. No OptiTraj API or source changes.
 
 Integration and flight results are recorded in the root navigation study and
 integration audit. Passing geometry tests does not establish wind performance.
+
+Post-flight audit: the rebuilt image passed 108 controller tests, 217 stack tests
+including isolated ROS checks, and 117 CMake tests (overlapping suites). The
+root study suite passed 294 tests after adding failure-record exclusion coverage.
+Six focused controller tests passed, including an exact captured input whose
+initial proximity forecast was infeasible; rejection clears the warm start.
+The fixture is `ros_mpc/tests/fixtures/navigation-wind-head60-rejection.json`.
+All reported checks had zero skips.
+
+Eight 40-second flights had valid records. Crosswind viewing was 3.433 s with
+the new frame versus 3.400 s with the existing frame: one sample, not a proven
+gain. Both headwind MPC flights had zero viewing time. A longer existing-frame
+headwind diagnostic stopped on a 3.99818 m projected center separation against
+the unchanged 4 m exclusion. Actual separation at the stop was 7.88096 m. Two
+solver calls rejected infeasible inputs. The incomplete flight is excluded; the
+prepared longer new-frame pair was not flown. These regression tests preserve
+rejection and reporting behavior; they do not fix the aircraft response mismatch.
+No limits or deadlines were relaxed. Runtime tested revision is de2e19b;
+post-flight changes are tests, captured fixtures and documentation only.

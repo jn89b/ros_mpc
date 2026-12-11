@@ -23,6 +23,25 @@ def optical_reference(state, camera, bias):
 
 
 class FollowFrameTests(unittest.TestCase):
+    def test_recorded_headwind60_infeasible_input_is_rejected(self):
+        import json
+        from pathlib import Path
+        from ros_mpc.navigation import NavigationController, projected_sphere_distance_squared
+        fixture = json.loads((Path(__file__).parent/'fixtures/navigation-wind-head60-rejection.json').read_text())
+        values = fixture['config'].copy()
+        values.pop('controller_kind')
+        values['solver_budget_s'] = 1.
+        state = ca.DM(fixture['request']['state'])
+        distance = float(ca.sqrt(projected_sphere_distance_squared(
+            state[:3]-state[10:13], wind_kinematics(state)[0]-state[13:16])))
+        self.assertAlmostEqual(distance, 3.9497698670026122)
+        self.assertLess(distance, 4.)
+        controller = NavigationController(NavigationConfig(**values))
+        request = fixture['request']
+        with self.assertRaisesRegex(ValueError, 'solver:'):
+            controller.solve(request['state'], request['target'], request['control'])
+        self.assertIsNone(controller._warm_controls)
+
     def test_historical_default_and_invalid_configuration(self):
         self.assertEqual(NavigationConfig().navigation_follow_frame,'target_track')
         for value in ('unknown','',True,None):
