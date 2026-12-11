@@ -63,7 +63,7 @@ class DirectionalConfig:
                 raise ValueError("range_boresight requires payload geometry")
             if weights.range_weight + weights.boresight_weight <= 0:
                 raise ValueError("range_boresight requires a positive range or boresight weight")
-        if not all(isfinite(v) for k, v in vars(self).items() if k not in ("camera", "target_exclusion", "objective_mode", "objective_weights", "navigation_control_blocks", "navigation_dwell_integration", "navigation_dwell_mode")):
+        if not all(isfinite(v) for k, v in vars(self).items() if k not in ("camera", "target_exclusion", "objective_mode", "objective_weights", "navigation_control_blocks", "navigation_dwell_integration", "navigation_dwell_mode", "navigation_follow_frame")):
             raise ValueError("MPC settings must be finite")
         if self.target_exclusion is not None:
             from .camera import TargetExclusionConfig

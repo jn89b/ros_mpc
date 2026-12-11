@@ -24,12 +24,25 @@ def relative_velocity_cost(state):
     return ca.sumsqr(ground_velocity-state[13:16])
 
 
-def following_position_cost(state, camera, range_m, route_course):
+def following_position_cost(state, camera, range_m, route_course,
+                            frame="target_track", pitch_bias_rad=0.):
     """Follow a payload viewpoint in the target-motion frame (level-body reference).
 
     Actual payload origin includes measured/predicted attitude and nose offset.
+    target_track preserves the historical level-body target-course reference.
+    payload_attitude uses predicted air heading, bank and corrected optical pitch.
     The target-course fallback is deterministic for zero horizontal target speed.
     """
+    if frame not in ("target_track", "payload_attitude"):
+        raise ValueError("unsupported following frame")
+    if frame == "payload_attitude":
+        # Keep the physical nose origin separate from the optical pitch correction.
+        origin = payload_origin(attitude_state(state, True), camera.offset_forward_m)
+        optical = attitude_state(state, True, pitch_bias_rad)
+        optical[:3] = origin - (payload_origin(optical, camera.offset_forward_m) - optical[:3])
+        depth = geometry(optical, state[10:13], camera)[0][0]
+        # ||target-origin-range*boresight||²; depth uses full bank/pitch/air heading.
+        return ca.sumsqr(state[10:13]-origin) + range_m**2 - 2*range_m*depth
     heading = ca.if_else(ca.sumsqr(state[13:15]) > 1e-8,
                          ca.atan2(state[14], state[13]), route_course)
     azimuth = heading + np.radians(camera.azimuth_deg)
@@ -173,6 +186,7 @@ class NavigationConfig(DirectionalConfig):
     navigation_relative_velocity_weight: float = 0.0
     navigation_follow_position_weight: float = 0.0
     navigation_follow_range_m: float = 8.0
+    navigation_follow_frame: str = "target_track"
     navigation_command_speed_reserve_mps: float = 0.0
     bank_lag: bool = False
     bank_time_constant_s: float = 0.5
@@ -247,6 +261,10 @@ class NavigationConfig(DirectionalConfig):
             raise ValueError('navigation_relative_velocity_weight must be finite and nonnegative')
         if weight > 0 and not self.navigation_moving_target:
             raise ValueError('relative velocity cost requires moving target mode')
+        if self.navigation_follow_frame not in ("target_track", "payload_attitude"):
+            raise ValueError('navigation_follow_frame must be target_track or payload_attitude')
+        if self.navigation_follow_frame == "payload_attitude" and not self.navigation_moving_target:
+            raise ValueError('payload-attitude following requires moving target mode')
         weight = self.navigation_follow_position_weight
         if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
             raise ValueError('navigation_follow_position_weight must be finite and nonnegative')
@@ -597,7 +615,8 @@ class NavigationProblem(DirectionalProblem):
                 total += c.navigation_relative_velocity_weight * relative_velocity_cost(self.X[:, k+1])
             if c.navigation_follow_position_weight > 0:
                 total += c.navigation_follow_position_weight * following_position_cost(
-                    self.X[:, k+1], self.camera, c.navigation_follow_range_m, goal[5])
+                    self.X[:, k+1], self.camera, c.navigation_follow_range_m, goal[5],
+                    c.navigation_follow_frame, np.radians(c.navigation_payload_pitch_bias_deg))
             if self.camera is not None and c.objective_mode == "range_boresight":
                 distance, boresight, violation = payload_terms(
                     attitude_state(self.X[:, k+1], c.bank_lag, np.radians(c.navigation_payload_pitch_bias_deg)), payload_target(k+1), self.camera

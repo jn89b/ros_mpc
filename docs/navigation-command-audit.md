@@ -291,3 +291,23 @@ Regression checks cover replacement without double counting, unchanged course
 cost, historical zero, invalid values, forwarding, read-only parameters, and
 independent trace reconstruction. Flight verification is recorded in the root
 MPC navigation study. OptiTraj and aircraft dynamics remain unchanged.
+
+
+## Wind-aware viewpoint audit — 2026-12-10
+
+The historical following-position reference assumes level flight along target
+motion. New opt-in `navigation_follow_frame=payload_attitude` uses the full
+predicted payload direction, with physical mount translation kept separate from
+optical pitch correction. It adds no optimization variables or constraints.
+`target_track` remains the default, including old trace reconstruction.
+
+Draft checks: five geometry/configuration tests passed; 103 existing controller
+tests passed; 11 objective-reconstruction tests passed. The first draft test
+failed because the temporary package lacked `models`; the complete draft copy
+resolved this test setup issue. The second caught the base numeric validator
+rejecting the new string setting. The explicit exclusion plus enum validation
+fix is covered by default/invalid-value tests. All failed logs remain under the
+root `.mide-sitl/mpc/wind-view-validation/`. No OptiTraj API or source changes.
+
+Integration and flight results are recorded in the root navigation study and
+integration audit. Passing geometry tests does not establish wind performance.

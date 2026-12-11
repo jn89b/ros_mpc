@@ -260,3 +260,23 @@ course-reference cost. A positive value replaces only the altitude term with
 `weight * ((altitude_cmd - route_altitude)/100 m)^2`. Zero preserves the shared
 control weight, including historical traces. This prevents a strong altitude
 preference from also blocking lateral correction. It changes no bounds or gates.
+
+### Attitude-aware following viewpoint (opt-in)
+
+`navigation_follow_frame` (ROS prefix `mpc_`) defaults to `target_track`,
+including historical records where the setting is absent. `payload_attitude`
+requires moving-target mode and replaces only the existing following-position
+cost. It uses predicted bank, air heading from the wind triangle, and optical
+pitch including the configured pitch correction. The physical nose offset uses
+uncorrected body pitch; the optical correction must not move the payload mount.
+
+The cost is `weight * ||target - payload_origin - follow_range * boresight||²`.
+Equivalently it is `weight * ((range-follow_range)² +
+2*range*follow_range*(1-cos(boresight_error)))`. It favors the configured range
+and alignment together. It is a soft objective, not a guarantee of visibility.
+The weight, horizon, wind estimator, speed bounds and collision gates are unchanged.
+
+The setting is startup-only, forwarded by `--navigation-follow-frame` in both
+study harnesses, and saved in configurations and solver traces. Resume checks
+reject a changed frame. Independent objective reconstruction supports both frames.
+See the root navigation study for wind-test evidence and limitations.
