@@ -35,6 +35,8 @@ def following_position_cost(state, camera, range_m, route_course,
     """
     if frame not in ("target_track", "payload_attitude"):
         raise ValueError("unsupported following frame")
+    if camera.coverage_pattern == "azimuth_omni" and frame != "payload_attitude":
+        raise ValueError("ring following requires payload_attitude frame")
     if frame == "payload_attitude":
         # Keep the physical nose origin separate from the optical pitch correction.
         origin = payload_origin(attitude_state(state, True), camera.offset_forward_m)
@@ -282,6 +284,8 @@ class NavigationConfig(DirectionalConfig):
                 raise ValueError('following position requires a payload objective')
             from .camera import CameraConfig, TargetExclusionConfig
             camera = CameraConfig(**self.camera)
+            if camera.coverage_pattern == 'azimuth_omni' and self.navigation_follow_frame != 'payload_attitude':
+                raise ValueError('ring following requires payload_attitude frame')
             exclusion = TargetExclusionConfig(**self.target_exclusion)
             clearance = exclusion.target_radius_m+exclusion.aircraft_radius_m+exclusion.clearance_margin_m
             if not clearance+abs(camera.offset_forward_m) < distance <= camera.maximum_range_m:

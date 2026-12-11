@@ -64,6 +64,7 @@ if(BUILD_TESTING)
     tests/test_mpc_controller.py
     tests/test_mpc_worker.py
     tests/test_mpc_camera.py
+    tests/test_mpc_ring.py
     tests/test_mpc_payload_objective.py
     tests/test_mpc_wind.py
     tests/test_mpc_follow_frame.py

@@ -280,3 +280,11 @@ The setting is startup-only, forwarded by `--navigation-follow-frame` in both
 study harnesses, and saved in configurations and solver traces. Resume checks
 reject a changed frame. Independent objective reconstruction supports both frames.
 See the root navigation study for wind-test evidence and limitations.
+
+## Optional azimuth-omnidirectional payload
+
+`CameraConfig.coverage_pattern="azimuth_omni"` models a 360-degree horizontal
+band with configurable vertical width. Set `horizontal_fov_deg=360` and
+`elevation_deg=0`; body roll/pitch rotate the band. Default `directional` retains
+the rectangular frustum. Ring following requires `navigation_follow_frame` set
+to `payload_attitude`. See [pattern audit](docs/payload-pattern-audit.md).

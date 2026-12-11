@@ -11,6 +11,7 @@ import numpy as np
 
 @dataclass(frozen=True)
 class CameraConfig:
+    coverage_pattern: str = "directional"
     weight: float = 10000.0
     offset_forward_m: float = 0.01
     azimuth_deg: float = 0.0  # nose mount, body FLU forward
@@ -24,12 +25,19 @@ class CameraConfig:
     target_offset_up_m: float = -60.0
 
     def __post_init__(self):
-        if not all(isfinite(v) for v in vars(self).values()):
+        if not all(isfinite(v) for k, v in vars(self).items() if k != "coverage_pattern"):
             raise ValueError("camera settings must be finite")
         if self.weight <= 0 or not 0 <= self.minimum_range_m < self.maximum_range_m:
             raise ValueError("camera weight/range bounds are invalid")
-        if not all(0 < f < 180 for f in (self.horizontal_fov_deg, self.vertical_fov_deg)):
-            raise ValueError("camera full FOV angles must be in (0, 180) degrees")
+        if self.coverage_pattern not in ("directional", "azimuth_omni"):
+            raise ValueError("unsupported payload coverage pattern")
+        if not 0 < self.vertical_fov_deg < 180:
+            raise ValueError("payload vertical full FOV must be in (0, 180) degrees")
+        if self.coverage_pattern == "azimuth_omni":
+            if self.horizontal_fov_deg != 360 or self.elevation_deg != 0:
+                raise ValueError("azimuth_omni requires 360 horizontal FOV and zero mount elevation")
+        elif not 0 < self.horizontal_fov_deg < 180:
+            raise ValueError("directional horizontal full FOV must be in (0, 180) degrees")
         if not -90 <= self.elevation_deg <= 90:
             raise ValueError("camera elevation must be in [-90, 90] degrees")
 
@@ -52,7 +60,15 @@ def geometry(state, target, config):
     vertical = ca.DM([-np.sin(el)*np.cos(az), -np.sin(el)*np.sin(az), np.cos(el)])
     depth, h, v = (ca.dot(axis, body_vector) for axis in (forward, horizontal, vertical))
     distance = ca.sqrt(ca.dot(body_vector, body_vector) + 1e-8)
-    h_limit = depth * np.tan(radians(config.horizontal_fov_deg)/2)
+    if config.coverage_pattern == "azimuth_omni":
+        # Ring about body vertical: no preferred azimuth, ±vertical_FOV/2.
+        # Smooth radial norm remains finite on its axis. The hard evaluator
+        # removes this epsilon so it cannot enlarge the measured coverage.
+        depth = ca.sqrt(depth**2 + h**2 + 1e-8)
+        h = 0
+        h_limit = distance
+    else:
+        h_limit = depth * np.tan(radians(config.horizontal_fov_deg)/2)
     v_limit = depth * np.tan(radians(config.vertical_fov_deg)/2)
     margins = ca.vertcat(depth, h_limit-h, h_limit+h, v_limit-v, v_limit+v,
                         distance-config.minimum_range_m, config.maximum_range_m-distance)
@@ -111,8 +127,13 @@ class CameraEvaluator:
         r = float(np.linalg.norm(camera_delta))
         margins[5] = r-self.config.minimum_range_m
         margins[6] = self.config.maximum_range_m-r
+        if self.config.coverage_pattern == "azimuth_omni":
+            depth = float(np.sqrt(max(float(depth)**2 - 1e-8, 0.)))
+            limit = depth * np.tan(radians(self.config.vertical_fov_deg)/2)
+            margins[:5] = [depth, r, r, limit-vertical, limit+vertical]
         plane_distances = margins.copy()
-        plane_distances[1:3] *= np.cos(radians(self.config.horizontal_fov_deg)/2)
+        if self.config.coverage_pattern == "directional":
+            plane_distances[1:3] *= np.cos(radians(self.config.horizontal_fov_deg)/2)
         plane_distances[3:5] *= np.cos(radians(self.config.vertical_fov_deg)/2)
         center_distance = float(np.linalg.norm(np.asarray(target)-np.asarray(state[:3])))
         lateral_distance = float(np.linalg.norm(np.asarray(target[:2])-np.asarray(state[:2])))
